@@ -38,6 +38,15 @@ class BetaCorsIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {WEB, ANDROID})
     void acceptsExactWebAndAndroidOrigins(String origin) throws Exception {
+
+        mvc.perform(options(API + "/api/v1/athletes/login")
+                        .header(HttpHeaders.ORIGIN, origin)
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin))
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, containsString("content-type")));
+
         mvc.perform(options(API + "/api/v1/athletes/register")
                         .header(HttpHeaders.ORIGIN, origin)
                         .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
