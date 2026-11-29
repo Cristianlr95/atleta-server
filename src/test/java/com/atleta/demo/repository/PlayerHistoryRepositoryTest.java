@@ -118,7 +118,7 @@ class PlayerHistoryRepositoryTest {
         Match other = matchRepository.save(new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now(), testPlayer1));
         other.setEstado(MatchStatus.FINALIZADO);
         matchRepository.save(other);
-        playerHistoryRepository.save(new PlayerHistory(other, testPlayer1, testTeam2, testPosition, 3, 4, MatchResult.VICTORIA, 5));
+        playerHistoryRepository.save(new PlayerHistory(other, testPlayer1, testTeam2, findOrCreatePosition("Defensa"), 3, 4, MatchResult.VICTORIA, 5));
 
         var result = playerHistoryRepository.summarizeGoals(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId());
         assertThat(result).hasSize(1);
@@ -129,22 +129,24 @@ class PlayerHistoryRepositoryTest {
         assertThat(result.getFirst().getTeamAssists()).isEqualTo(3L);
         assertThat(result.getFirst().getTotalAssists()).isEqualTo(7L);
         var careerGoals = playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), -1L);
-        assertThat(careerGoals).hasSize(1);
-        assertThat(careerGoals.getFirst().getGoals()).isEqualTo(5L);
-        assertThat(careerGoals.getFirst().getMvps()).isEqualTo(1L);
+        assertThat(careerGoals).hasSize(2);
         assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId()).getFirst().getGoals()).isEqualTo(2L);
         assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), testTeam2.getId()).getFirst().getMvps()).isZero();
         var careerStats = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), null, RoleType.ATAQUE).get(testPlayer1.getAtletaUuid());
         assertThat(careerStats.total()).isEqualTo(5L);
-        assertThat(careerStats.role()).isEqualTo(5L);
+        assertThat(careerStats.role()).isEqualTo(2L);
+        assertThat(careerStats.mvpRole()).isEqualTo(1L);
+        assertThat(careerStats.roleResults()).containsExactly("EMPATE", "VICTORIA");
         assertThat(careerStats.mvpTotal()).isEqualTo(1L);
         assertThat(careerStats.recentResults()).containsExactly("EMPATE", "VICTORIA", "VICTORIA");
         var teamStats = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId(), null).get(testPlayer1.getAtletaUuid());
         assertThat(teamStats.total()).isEqualTo(2L);
+        assertThat(teamStats.mvpTotal()).isEqualTo(1L);
         assertThat(teamStats.recentResults()).containsExactly("EMPATE", "VICTORIA");
         testMatch1.setMvpUser(testPlayer2);
         matchRepository.saveAndFlush(testMatch1);
-        assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), -1L).getFirst().getMvps()).isZero();
+        assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), -1L))
+                .allSatisfy(group -> assertThat(group.getMvps()).isZero());
         var recentCareer = playerHistoryRepository.findRecentRankingResults(List.of(testPlayer1.getAtletaUuid()));
         assertThat(recentCareer).hasSize(3);
         assertThat(recentCareer.stream().map(PlayerHistoryRepository.RankingResult::getMatchId)).contains(testMatch1.getId(), testMatch2.getId(), other.getId());
