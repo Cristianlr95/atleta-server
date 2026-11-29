@@ -54,7 +54,7 @@ app:
   beta:
     invitation-code: ${BETA_INVITE_CODE:}
   cors:
-    allowed-origin-patterns: ${FRONTEND_URL}
+    allowed-origin-patterns: "${FRONTEND_URL},https://localhost"
     allowed-headers: Authorization,Content-Type,Accept,Origin,X-Requested-With,Idempotency-Key,X-Beta-Invite
   uploads:
     enabled: false
