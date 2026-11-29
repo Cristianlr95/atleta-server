@@ -146,6 +146,16 @@ class SocialControllerIntegrationTest {
                 .andExpect(jsonPath("$.unreadCount").value(2));
     }
 
+    @Test
+    void rejectsReadingAnotherPlayersPrivateSocialResources() throws Exception {
+        UUID otherPlayer = UUID.randomUUID();
+        for (String collection : new String[]{"friendships", "team-invites", "match-invites", "notifications"}) {
+            mockMvc.perform(get("/api/v1/social/{collection}/{playerUuid}", collection, playerUuid)
+                            .with(jwtFor(otherPlayer)))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
     private SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtFor(UUID subject) {
         return SecurityMockMvcRequestPostProcessors.jwt().jwt(jwt -> jwt.subject(subject.toString()));
     }
