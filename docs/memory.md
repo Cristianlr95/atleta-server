@@ -349,3 +349,22 @@ de suite completa.
 Sin despliegue, cambios en Neon, merge ni release. Sigue pendiente la
 verificación de envíos concurrentes en direcciones opuestas y conciliar
 los cambios de la sesión local DS-06F.2C.1 antes de integrar.
+
+## ATLETA-DOT-01 · QA de backend · 12/12/2026
+
+Sin cambios de código de producción ni de migraciones desde `3da2307`.
+La suite Maven con H2 terminó: 837 casos contabilizados, 831 aprobados,
+6 omitidos por condiciones PostgreSQL, sin fallos ni errores. La selección
+PostgreSQL en un cluster efímero pasó los casos omitidos, incluidos los
+seis parámetros de migración, y revalidó las cuatro pruebas Social:
+15 ejecuciones, sin omisiones. No se usó el backend local de 33 migraciones.
+
+La salida 137 previa es compatible con SIGKILL. No hubo acceso a un registro
+del runner que identificara al emisor ni que confirmara OOM. El run con
+JDK 21, heap de 512 MiB, dos procesadores visibles, caché Spring de cuatro
+contextos y pool Hikari sin conexiones ociosas mínimas terminó correctamente.
+Byte Buddy se precargó en el runner para evitar el auto-attach restringido.
+
+El informe `docs/qa/dot-01-social-concurrency.md` registra las carreras
+reales y una propuesta no aplicada. Sin cambios en reglas, datos reales,
+Neon, proveedor de despliegue, beta ni producción.
