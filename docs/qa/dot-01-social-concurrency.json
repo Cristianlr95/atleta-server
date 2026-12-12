@@ -1,0 +1,146 @@
+{
+  "opposite_sends": [
+    {
+      "outcomes": [
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        },
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        }
+      ],
+      "friendships": 2,
+      "request_alerts": 2
+    },
+    {
+      "outcomes": [
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        },
+        {
+          "http": 409,
+          "detail": "FRIENDSHIP_REQUEST_PENDING"
+        }
+      ],
+      "friendships": 1,
+      "request_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        },
+        {
+          "http": 409,
+          "detail": "FRIENDSHIP_REQUEST_PENDING"
+        }
+      ],
+      "friendships": 1,
+      "request_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 409,
+          "detail": "FRIENDSHIP_REQUEST_PENDING"
+        },
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        }
+      ],
+      "friendships": 1,
+      "request_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        },
+        {
+          "http": 201,
+          "detail": "PENDIENTE"
+        }
+      ],
+      "friendships": 2,
+      "request_alerts": 2
+    }
+  ],
+  "opposite_decisions": [
+    {
+      "outcomes": [
+        {
+          "http": 200,
+          "detail": "ACEPTADA"
+        },
+        {
+          "http": 409,
+          "detail": "CONCURRENT_UPDATE_CONFLICT"
+        }
+      ],
+      "final": "ACEPTADA",
+      "response_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 200,
+          "detail": "ACEPTADA"
+        },
+        {
+          "http": 409,
+          "detail": "CONCURRENT_UPDATE_CONFLICT"
+        }
+      ],
+      "final": "ACEPTADA",
+      "response_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 409,
+          "detail": "FRIENDSHIP_REQUEST_ALREADY_DECIDED"
+        },
+        {
+          "http": 200,
+          "detail": "RECHAZADA"
+        }
+      ],
+      "final": "RECHAZADA",
+      "response_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 409,
+          "detail": "CONCURRENT_UPDATE_CONFLICT"
+        },
+        {
+          "http": 200,
+          "detail": "RECHAZADA"
+        }
+      ],
+      "final": "RECHAZADA",
+      "response_alerts": 1
+    },
+    {
+      "outcomes": [
+        {
+          "http": 409,
+          "detail": "CONCURRENT_UPDATE_CONFLICT"
+        },
+        {
+          "http": 200,
+          "detail": "RECHAZADA"
+        }
+      ],
+      "final": "RECHAZADA",
+      "response_alerts": 1
+    }
+  ]
+}
