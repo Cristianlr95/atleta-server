@@ -15,6 +15,8 @@ import com.atleta.demo.dto.response.SocialRequestResponse;
 import com.atleta.demo.dto.response.UnreadNotificationCountResponse;
 import com.atleta.demo.entity.*;
 import com.atleta.demo.enums.NotificationType;
+import com.atleta.demo.exception.FriendshipConflictException;
+import com.atleta.demo.exception.FriendshipConflictException.Reason;
 import com.atleta.demo.enums.MatchTeamSide;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.enums.RequestStatus;
@@ -88,10 +90,10 @@ public class SocialService {
         validateDistinctUsers(requester.getAtletaUuid(), target.getAtletaUuid());
 
         if (friendshipRepository.existsPairWithStatus(requester, target, RequestStatus.ACEPTADA)) {
-            throw new IllegalArgumentException("Ya son amigos");
+            throw new FriendshipConflictException(Reason.FRIENDSHIP_ALREADY_ACCEPTED);
         }
         if (friendshipRepository.existsPairWithStatus(requester, target, RequestStatus.PENDIENTE)) {
-            throw new IllegalArgumentException("Ya existe una solicitud pendiente entre estos jugadores");
+            throw new FriendshipConflictException(Reason.FRIENDSHIP_REQUEST_PENDING);
         }
 
         Friendship friendship = friendshipRepository.save(new Friendship(requester, target));
@@ -114,7 +116,7 @@ public class SocialService {
             throw new AccessDeniedException("Solo el receptor puede responder la solicitud");
         }
         if (friendship.getStatus() != RequestStatus.PENDIENTE) {
-            throw new IllegalArgumentException("La solicitud ya fue respondida");
+            throw new FriendshipConflictException(Reason.FRIENDSHIP_REQUEST_ALREADY_DECIDED);
         }
 
         friendship.setStatus(Boolean.TRUE.equals(decision.getAccept()) ? RequestStatus.ACEPTADA : RequestStatus.RECHAZADA);

@@ -25,6 +25,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -59,20 +60,25 @@ class SocialControllerIntegrationTest {
                 .apply(springSecurity())
                 .build();
 
-        playerUuid = UUID.randomUUID();
+        playerUuid = seedPlayer();
+    }
+
+    private UUID seedPlayer() {
+        UUID uuid = UUID.randomUUID();
         jdbcTemplate.update(
                 "INSERT INTO athletes (atleta_uuid, nombre, email, password_hash, created_at, updated_at, version) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
-                playerUuid,
+                uuid,
                 "Jugador Social",
-                "social-" + playerUuid + "@example.com",
+                "social-" + uuid + "@example.com",
                 "hashedpassword"
         );
         jdbcTemplate.update(
                 "INSERT INTO player_profiles (atleta_uuid, alias, trust_score, created_at, updated_at, version) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
-                playerUuid,
-                "social-player",
+                uuid,
+                "s-" + uuid.toString().substring(0, 16),
                 100
         );
+        return uuid;
     }
 
     @Test
@@ -144,6 +150,62 @@ class SocialControllerIntegrationTest {
                         .with(jwtFor(playerUuid)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.unreadCount").value(2));
+    }
+
+    @Test
+    void friendshipConflictsPreserveOneRequestAndOneNotificationOfEachType() throws Exception {
+        UUID target = seedPlayer();
+        UUID other = seedPlayer();
+        String path = "/api/v1/social/friendships/requests";
+
+        createFriendRequest(path, playerUuid, target)
+                .andExpect(status().isCreated());
+        long id = jdbcTemplate.queryForObject(
+                "SELECT id FROM friendships WHERE requester_user_id = ? AND target_user_id = ?",
+                Long.class, playerUuid, target);
+
+        createFriendRequest(path, playerUuid, target)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FRIENDSHIP_REQUEST_PENDING"));
+        createFriendRequest(path, target, playerUuid)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FRIENDSHIP_REQUEST_PENDING"));
+
+        String decision = path + "/" + id + "/decision";
+        respondToFriendRequest(decision, other).andExpect(status().isForbidden());
+        respondToFriendRequest(decision, target).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACEPTADA"));
+        respondToFriendRequest(decision, target).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FRIENDSHIP_REQUEST_ALREADY_DECIDED"));
+        createFriendRequest(path, target, playerUuid)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("FRIENDSHIP_ALREADY_ACCEPTED"));
+
+        for (UUID user : new UUID[]{playerUuid, target}) {
+            mockMvc.perform(get("/api/v1/social/friendships/" + user).with(jwtFor(user)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].status").value("ACEPTADA"));
+        }
+        Assertions.assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND type = ?",
+                Integer.class, target, "SOLICITUD_AMISTAD"));
+        Assertions.assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ? AND type = ?",
+                Integer.class, playerUuid, "RESPUESTA_AMISTAD"));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions createFriendRequest(
+            String path, UUID requester, UUID target) throws Exception {
+        return mockMvc.perform(post(path).with(jwtFor(requester))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of("requesterUuid", requester, "targetUuid", target))));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions respondToFriendRequest(String path, UUID actor)
+            throws Exception {
+        return mockMvc.perform(put(path).with(jwtFor(actor)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accept\":true}"));
     }
 
     private SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtFor(UUID subject) {

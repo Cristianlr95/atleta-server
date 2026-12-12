@@ -33,3 +33,17 @@ http://localhost:8080/api/v1
 
 ## Estado
 Referencia funcional para desarrollo. Si hay diferencias con Swagger o el codigo, considerar el codigo fuente y OpenAPI generado como fuente de verdad.
+
+## Conflictos de amistad
+
+`POST /api/v1/social/friendships/requests` usa la identidad autenticada como
+solicitante. Devuelve `201` al crear; si los jugadores ya son amigos o tienen
+una solicitud pendiente en cualquier sentido, devuelve `409` con
+`errorCode: FRIENDSHIP_ALREADY_ACCEPTED` o `FRIENDSHIP_REQUEST_PENDING`.
+
+`PUT /api/v1/social/friendships/requests/{requestId}/decision` permite decidir
+al destinatario. Devuelve `403` a un actor sin permiso y `409` con
+`errorCode: FRIENDSHIP_REQUEST_ALREADY_DECIDED` si ya se decidió.
+En esos conflictos el cliente debe refrescar el estado; no reenviar
+automáticamente el POST o PUT. El cuerpo usa el formato existente de errores
+de la API (`status`, `errorCode`, `message`, entre otros).
