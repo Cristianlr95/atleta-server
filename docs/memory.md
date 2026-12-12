@@ -329,3 +329,23 @@ La suite completa del backend se inició después de la corrección y se interru
 - 2026-11-06: PostgreSQL 18 temporal con datos sintéticos: el cierre anticipado devolvió 400; después de ajustar solo started_at a dos horas antes, un partido interno con 10 confirmados se cerró desde la interfaz en 0-0 y persistió 10 historiales de jugador y 10 de rating. Voto MVP confirmado desde navegador y API. Servicios detenidos; no se modificó ninguna base real. Flyway advierte que PostgreSQL 18 supera su versión probada.
 
 - 2026-11-06: cierre de partido no interno con menos de dos equipos se rechaza en vez de omitir silenciosamente los ratings; la transacción revierte el cierre ante el error. Pruebas de servicio e integración verifican el rechazo y el cálculo con dos equipos. La suite Maven de la rama de integración completa pasó: 733 pruebas. No se repitió el recorrido con PostgreSQL ni navegador para este cambio.
+
+## ATLETA-DOT-00 · 12/12/2026 · Amistades
+
+Base `5a72fa6` de `codex/beta-20261102`; cambios en rama independiente.
+Los conflictos conocidos del POST de amistades y de la decisión se codifican
+con HTTP 409 y códigos estables documentados en `api/README.md`. No se
+cambió la autorización de destinatario ni el modelo de datos.
+
+La suite dirigida: 17 pruebas H2 aprobadas y JAR compilado; controlador:
+4 aprobadas sobre PostgreSQL 17.12 de loopback. En un arranque separado,
+la API real verificó PostgreSQL disponible y 31/31 migraciones en V031.
+En la prueba de contrato, dos identidades leen la misma amistad, el tercero
+no puede decidir y los duplicados secuenciales no crean avisos adicionales.
+La regresión H2 amplia con mínimo de pool 0 reportó 736 casos, 730 aprobados
+y 6 omitidos antes de que el proceso se cortara con código 137; no es PASS
+de suite completa.
+
+Sin despliegue, cambios en Neon, merge ni release. Sigue pendiente la
+verificación de envíos concurrentes en direcciones opuestas y conciliar
+los cambios de la sesión local DS-06F.2C.1 antes de integrar.
