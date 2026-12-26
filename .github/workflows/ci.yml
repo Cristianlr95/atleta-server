@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy_environment:
-        description: "Entorno a desplegar cuando exista proveedor real"
+        description: "Entorno solicitado (staging/production bloqueados hasta implementar proveedor)"
         required: false
         type: choice
         options:
@@ -112,118 +112,23 @@ jobs:
           path: target/*.jar
 
   deploy-staging:
-    name: Deploy a Staging (manual disabled)
+    name: Deploy a Staging (blocked until provider exists)
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_environment == 'staging' && vars.ATLETA_ENABLE_REAL_DEPLOY == 'true'
-    environment: staging
-
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_environment == 'staging'
     steps:
-      - name: Checkout codigo
-        uses: actions/checkout@v4
-
-      - name: Descargar artefacto
-        uses: actions/download-artifact@v4
-        with:
-          name: atleta-server-jar
-          path: target/
-
-      - name: Configurar JDK 21
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ env.JAVA_VERSION }}
-          distribution: temurin
-          cache: maven
-
-      - name: Dar permisos de ejecucion
-        run: chmod +x mvnw scripts/*.sh || true
-
-      - name: Validar migraciones en staging
-        run: ./mvnw -Dflyway.url=jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME} -Dflyway.user=${DB_USERNAME} -Dflyway.password=${DB_PASSWORD} -Dflyway.locations=classpath:db/migration flyway:info flyway:validate
-        env:
-          DB_HOST: ${{ secrets.STAGING_DB_HOST }}
-          DB_PORT: ${{ secrets.STAGING_DB_PORT }}
-          DB_USERNAME: ${{ secrets.STAGING_DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.STAGING_DB_PASSWORD }}
-          DB_NAME: ${{ secrets.STAGING_DB_NAME }}
-
-      - name: Ejecutar migraciones en staging
-        run: ./mvnw -Dflyway.url=jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME} -Dflyway.user=${DB_USERNAME} -Dflyway.password=${DB_PASSWORD} -Dflyway.locations=classpath:db/migration flyway:migrate
-        env:
-          DB_HOST: ${{ secrets.STAGING_DB_HOST }}
-          DB_PORT: ${{ secrets.STAGING_DB_PORT }}
-          DB_USERNAME: ${{ secrets.STAGING_DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.STAGING_DB_PASSWORD }}
-          DB_NAME: ${{ secrets.STAGING_DB_NAME }}
-
-      - name: Backup antes del deploy
-        run: ./scripts/backup-database.sh staging
-        env:
-          STAGING_DB_HOST: ${{ secrets.STAGING_DB_HOST }}
-          STAGING_DB_USERNAME: ${{ secrets.STAGING_DB_USERNAME }}
-          STAGING_DB_PASSWORD: ${{ secrets.STAGING_DB_PASSWORD }}
-          STAGING_DB_NAME: ${{ secrets.STAGING_DB_NAME }}
-
-      - name: Deploy a staging
-        run: echo "Deploy to staging server"
+      - name: Refuse deployment without a real provider
+        run: |
+          echo "::error::No staging deployment provider has been implemented. No secrets accessed, no database changes made."
+          exit 1
 
   deploy-production:
-    name: Deploy a Produccion (manual disabled)
+    name: Deploy a Produccion (blocked until provider exists)
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_environment == 'production' && vars.ATLETA_ENABLE_REAL_DEPLOY == 'true'
-    environment: production
-
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_environment == 'production'
     steps:
-      - name: Checkout codigo
-        uses: actions/checkout@v4
-
-      - name: Descargar artefacto
-        uses: actions/download-artifact@v4
-        with:
-          name: atleta-server-jar
-          path: target/
-
-      - name: Configurar JDK 21
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ env.JAVA_VERSION }}
-          distribution: temurin
-          cache: maven
-
-      - name: Dar permisos de ejecucion
-        run: chmod +x mvnw scripts/*.sh || true
-
-      - name: Validar migraciones en produccion
-        run: ./mvnw -Dflyway.url=jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME}?ssl=true\&sslmode=require -Dflyway.user=${DB_USERNAME} -Dflyway.password=${DB_PASSWORD} -Dflyway.locations=classpath:db/migration flyway:info flyway:validate
-        env:
-          DB_HOST: ${{ secrets.PROD_DB_HOST }}
-          DB_PORT: ${{ secrets.PROD_DB_PORT }}
-          DB_USERNAME: ${{ secrets.PROD_DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
-          DB_NAME: ${{ secrets.PROD_DB_NAME }}
-
-      - name: Backup completo antes del deploy
-        run: ./scripts/backup-database.sh prod
-        env:
-          PROD_DB_HOST: ${{ secrets.PROD_DB_HOST }}
-          PROD_DB_USERNAME: ${{ secrets.PROD_DB_USERNAME }}
-          PROD_DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
-          PROD_DB_NAME: ${{ secrets.PROD_DB_NAME }}
-
-      - name: Ejecutar migraciones en produccion
-        run: ./mvnw -Dflyway.url=jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME}?ssl=true\&sslmode=require -Dflyway.user=${DB_USERNAME} -Dflyway.password=${DB_PASSWORD} -Dflyway.locations=classpath:db/migration flyway:migrate
-        env:
-          DB_HOST: ${{ secrets.PROD_DB_HOST }}
-          DB_PORT: ${{ secrets.PROD_DB_PORT }}
-          DB_USERNAME: ${{ secrets.PROD_DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
-          DB_NAME: ${{ secrets.PROD_DB_NAME }}
-
-      - name: Deploy a produccion
-        run: echo "Deploy to production server"
-
-      - name: Verificar health check post-deploy
+      - name: Refuse deployment without a real provider
         run: |
-          sleep 30
-          curl -f http://your-prod-server/actuator/health || exit 1
+          echo "::error::No production deployment provider has been implemented. No secrets accessed, no database changes made."
+          exit 1
