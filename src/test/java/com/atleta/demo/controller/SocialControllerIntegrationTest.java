@@ -18,6 +18,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -25,6 +27,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -45,11 +48,22 @@ class SocialControllerIntegrationTest {
 
     private MockMvc mockMvc;
     private UUID playerUuid;
+    private final List<UUID> fixturePlayers = new ArrayList<>();
 
     @AfterEach
     void cleanSocialRows() {
-        jdbcTemplate.update("DELETE FROM push_notification_tokens");
-        jdbcTemplate.update("DELETE FROM notifications");
+        // The test H2 database persists across Spring contexts; @DirtiesContext
+        // does not delete committed rows. Remove only identities created by this
+        // test, including the friendships committed by the concurrent workers.
+        for (UUID player : fixturePlayers) {
+            jdbcTemplate.update("DELETE FROM push_notification_tokens WHERE recipient_user_id = ?", player);
+            jdbcTemplate.update("DELETE FROM notifications WHERE recipient_user_id = ?", player);
+            jdbcTemplate.update("DELETE FROM friendships WHERE requester_user_id = ? OR target_user_id = ?", player, player);
+        }
+        for (UUID player : fixturePlayers) {
+            jdbcTemplate.update("DELETE FROM player_profiles WHERE atleta_uuid = ?", player);
+            jdbcTemplate.update("DELETE FROM athletes WHERE atleta_uuid = ?", player);
+        }
     }
 
     @BeforeEach
@@ -60,6 +74,7 @@ class SocialControllerIntegrationTest {
                 .build();
 
         playerUuid = UUID.randomUUID();
+        fixturePlayers.add(playerUuid);
         jdbcTemplate.update(
                 "INSERT INTO athletes (atleta_uuid, nombre, email, password_hash, created_at, updated_at, version) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
                 playerUuid,
@@ -173,6 +188,47 @@ class SocialControllerIntegrationTest {
     private com.atleta.demo.service.SocialService socialService;
 
     @Test
+    void friendshipDecisionsAndRetriesUseClientErrorsAndKeepSingleAcceptedRelation() throws Exception {
+        UUID other = insertFriendshipPlayer();
+        String createBody = objectMapper.writeValueAsString(Map.of("targetUuid", other, "requesterUuid", other));
+        long rejectedId = objectMapper.readTree(mockMvc.perform(post("/api/v1/social/friendships/requests")
+                        .with(jwtFor(playerUuid)).contentType(MediaType.APPLICATION_JSON).content(createBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.requesterUuid").value(playerUuid.toString()))
+                .andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(post("/api/v1/social/friendships/requests").with(jwtFor(other))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("targetUuid", playerUuid))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        var reject = objectMapper.writeValueAsString(Map.of("accept", false, "actorUuid", other));
+        mockMvc.perform(put("/api/v1/social/friendships/requests/{id}/decision", rejectedId)
+                        .with(jwtFor(playerUuid)).contentType(MediaType.APPLICATION_JSON).content(reject))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/v1/social/friendships/requests/{id}/decision", rejectedId)
+                        .with(jwtFor(other)).contentType(MediaType.APPLICATION_JSON).content(reject))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RECHAZADA"));
+        mockMvc.perform(put("/api/v1/social/friendships/requests/{id}/decision", rejectedId)
+                        .with(jwtFor(other)).contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+
+        long acceptedId = objectMapper.readTree(mockMvc.perform(post("/api/v1/social/friendships/requests")
+                        .with(jwtFor(playerUuid)).contentType(MediaType.APPLICATION_JSON).content(createBody))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        Assertions.assertNotEquals(rejectedId, acceptedId);
+        mockMvc.perform(put("/api/v1/social/friendships/requests/{id}/decision", acceptedId)
+                        .with(jwtFor(other)).contentType(MediaType.APPLICATION_JSON).content("{\"accept\":true}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACEPTADA"));
+        mockMvc.perform(post("/api/v1/social/friendships/requests")
+                        .with(jwtFor(playerUuid)).contentType(MediaType.APPLICATION_JSON).content(createBody))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        Assertions.assertEquals(2, friendshipCount(other));
+        Assertions.assertEquals(2, notificationCount(other, "SOLICITUD_AMISTAD"));
+        Assertions.assertEquals(2, notificationCount(other, "RESPUESTA_AMISTAD"));
+    }
+
+    @Test
     void crossedFriendRequestsCommitOnlyOneRelationAndNotification() throws Exception {
         UUID other = insertFriendshipPlayer();
         runCompeting(() -> sendFriendRequest(playerUuid, other),
@@ -233,6 +289,7 @@ class SocialControllerIntegrationTest {
 
     private UUID insertFriendshipPlayer() {
         UUID other = UUID.randomUUID();
+        fixturePlayers.add(other);
         jdbcTemplate.update("INSERT INTO athletes (atleta_uuid, nombre, email, password_hash, created_at, updated_at, version) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
                 other, "Otro jugador", "friend-" + other + "@example.com", "hashedpassword");
         jdbcTemplate.update("INSERT INTO player_profiles (atleta_uuid, alias, trust_score, created_at, updated_at, version) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",

@@ -17,11 +17,13 @@ import com.atleta.demo.service.SocialService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -42,6 +45,24 @@ public class SocialController {
 
     public SocialController(SocialService socialService) {
         this.socialService = socialService;
+    }
+
+    // Social input and already-resolved requests are expected client errors, not rating
+    // failures or server outages. Keep the contract local to Social and omit internals.
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleInvalidSocialRequest(IllegalArgumentException ignored) {
+        return ResponseEntity.badRequest().body(Map.of(
+                "status", 400,
+                "errorCode", "SOCIAL_REQUEST_INVALID",
+                "message", "No se puede realizar esta acción con los datos o el estado actual. Actualiza e inténtalo nuevamente."));
+    }
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<Map<String, Object>> handleConcurrentSocialRequest(OptimisticLockingFailureException ignored) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                "status", 409,
+                "errorCode", "SOCIAL_CONFLICT",
+                "message", "La solicitud cambió en otra sesión. Actualiza antes de volver a responder."));
     }
 
     @PostMapping("/friendships/requests")
@@ -82,11 +103,7 @@ public class SocialController {
             @Valid @RequestBody CreateTeamInviteRequest request
     ) {
         UUID actorUuid = AuthenticatedUserUtils.currentUserUuid(jwt);
-        try {
-            return ResponseEntity.status(HttpStatus.CREATED).body(socialService.createTeamInvite(actorUuid, request));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().build();
-        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(socialService.createTeamInvite(actorUuid, request));
     }
 
     @PutMapping("/team-invites/{inviteId}/decision")

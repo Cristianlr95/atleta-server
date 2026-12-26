@@ -1,11 +1,13 @@
 package com.atleta.demo.dto.request;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.UUID;
 
+// Requester identity is injected from the authenticated JWT, never the body.
+@JsonIgnoreProperties("requesterUuid")
 public class CreateFriendRequest {
-    @NotNull
     private UUID requesterUuid;
     @NotNull
     private UUID targetUuid;

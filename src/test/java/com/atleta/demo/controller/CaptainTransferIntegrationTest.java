@@ -928,6 +928,94 @@ class CaptainTransferIntegrationTest {
     }
 
     @Test
+    void authenticatesTeamInvitationRejectRetryAndAcceptanceWithoutDuplicateMembership() throws Exception {
+        String captainAuth = login(captain);
+        String targetAuth = login(outsider);
+        String body = objectMapper.writeValueAsString(Map.of("teamId", teamId, "targetUuid", outsider));
+        long rejectedId = objectMapper.readTree(mvc.perform(post("/api/v1/social/team-invites")
+                        .header("Authorization", captainAuth).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+        mvc.perform(post("/api/v1/social/team-invites").header("Authorization", captainAuth)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        mvc.perform(put("/api/v1/social/team-invites/{id}/decision", rejectedId)
+                        .header("Authorization", captainAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("accept", true, "actorUuid", outsider))))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/api/v1/social/team-invites/{id}/decision", rejectedId)
+                        .header("Authorization", targetAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accept\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RECHAZADA"));
+        mvc.perform(put("/api/v1/social/team-invites/{id}/decision", rejectedId)
+                        .header("Authorization", targetAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accept\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM team_members WHERE team_id = ? AND user_id = ? AND activo",
+                Long.class, teamId, outsider)).isZero();
+
+        long acceptedId = objectMapper.readTree(mvc.perform(post("/api/v1/social/team-invites")
+                        .header("Authorization", captainAuth).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+        assertThat(acceptedId).isNotEqualTo(rejectedId);
+        mvc.perform(put("/api/v1/social/team-invites/{id}/decision", acceptedId)
+                        .header("Authorization", targetAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accept\":true}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACEPTADA"));
+        mvc.perform(put("/api/v1/social/team-invites/{id}/decision", acceptedId)
+                        .header("Authorization", targetAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accept\":true}"))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM team_members WHERE team_id = ? AND user_id = ? AND activo",
+                Long.class, teamId, outsider)).isEqualTo(1L);
+        assertThat(activeRole(outsider)).isEqualTo("JUGADOR");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE recipient_user_id = ? AND type = 'INVITACION_EQUIPO' AND context_type = 'TEAM_INVITE'",
+                Long.class, outsider)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE recipient_user_id = ? AND type = 'RESPUESTA_INVITACION_EQUIPO' AND context_type = 'TEAM_INVITE'",
+                Long.class, captain)).isEqualTo(2L);
+    }
+
+    @Test
+    void concurrentTeamDecisionsCommitOnlyOneResponseAndConsistentMembership() throws Exception {
+        long inviteId = objectMapper.readTree(invite(captain, outsider, "")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString()).get("id").asLong();
+        String targetAuth = login(outsider);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var accept = pool.submit(() -> teamDecision(inviteId, targetAuth, true, ready, start));
+            var reject = pool.submit(() -> teamDecision(inviteId, targetAuth, false, ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            int accepted = accept.get(30, TimeUnit.SECONDS);
+            int rejected = reject.get(30, TimeUnit.SECONDS);
+            assertThat(List.of(accepted, rejected)).contains(200);
+            assertThat(accepted == 200).isNotEqualTo(rejected == 200);
+            assertThat(accepted == 200 ? rejected : accepted).isIn(400, 409);
+            assertThat(jdbc.queryForObject("SELECT status FROM team_invites WHERE id = ?", String.class, inviteId))
+                    .isEqualTo(accepted == 200 ? "ACEPTADA" : "RECHAZADA");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM team_members WHERE team_id = ? AND user_id = ? AND activo",
+                    Long.class, teamId, outsider)).isEqualTo(accepted == 200 ? 1L : 0L);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE recipient_user_id = ? AND type = 'RESPUESTA_INVITACION_EQUIPO' AND context_type = 'TEAM_INVITE'",
+                    Long.class, captain)).isEqualTo(1L);
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private int teamDecision(long inviteId, String authorization, boolean accept,
+                             CountDownLatch ready, CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent decision start timeout");
+        return mvc.perform(put("/api/v1/social/team-invites/{id}/decision", inviteId)
+                        .header("Authorization", authorization).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("accept", accept))))
+                .andReturn().getResponse().getStatus();
+    }
+
+    @Test
     void reportsValidationErrorsForAuthorizedCaptains() throws Exception {
         invite(captain, first, "").andExpect(status().isBadRequest());
         jdbc.update("UPDATE teams SET archived = TRUE WHERE id = ?", teamId);
