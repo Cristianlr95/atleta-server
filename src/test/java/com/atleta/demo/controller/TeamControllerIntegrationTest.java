@@ -2,6 +2,14 @@ package com.atleta.demo.controller;
 
 import com.atleta.demo.dto.request.CreateTeamRequest;
 import com.atleta.demo.entity.Athlete;
+import com.atleta.demo.entity.TeamMember;
+import com.atleta.demo.repository.TeamMemberRepository;
+import com.atleta.demo.service.TeamService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.dao.DataIntegrityViolationException;
+import java.util.concurrent.atomic.AtomicReference;
 import com.atleta.demo.enums.GenderType;
 import com.atleta.demo.repository.AthleteRepository;
 import com.atleta.demo.config.TestConfig;
@@ -24,6 +32,9 @@ import org.springframework.web.context.WebApplicationContext;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -61,6 +72,15 @@ public class TeamControllerIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TeamService teamService;
+
+    @SpyBean
+    private TeamMemberRepository teamMemberRepository;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     private MockMvc mockMvc;
     private UUID testCreatorUuid;
@@ -126,6 +146,31 @@ public class TeamControllerIntegrationTest {
                 SELECT m.user_id FROM teams t JOIN team_members m ON m.team_id = t.id
                 WHERE t.nombre = ? AND NOT t.archived AND m.activo AND m.rol = 'CAPITAN'
                 """, UUID.class, request.getNombre())).containsExactly(testCreatorUuid);
+    }
+
+    @Test
+    void rollsBackTeamAndStatsWhenFounderMembershipFails() {
+        CreateTeamRequest request = new CreateTeamRequest();
+        request.setNombre(getUniqueTeamName("CAP-02 rollback"));
+        request.setCreadorUuid(testCreatorUuid);
+        AtomicReference<Long> teamId = new AtomicReference<>();
+        doAnswer(invocation -> {
+            TeamMember founder = invocation.getArgument(0);
+            teamId.set(founder.getTeam().getId());
+            // Force the already-persisted team and stats to the test database
+            // before injecting the late membership failure; no DDL or shared DB mutation.
+            entityManager.flush();
+            assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM team_stats WHERE team_id = ?", Long.class, teamId.get())).isEqualTo(1L);
+            throw new DataIntegrityViolationException("Synthetic founder membership failure");
+        }).when(teamMemberRepository).save(any(TeamMember.class));
+
+        assertThatThrownBy(() -> teamService.createTeam(request))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("Synthetic founder membership failure");
+        assertThat(teamId.get()).isNotNull();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM teams WHERE id = ?", Long.class, teamId.get())).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM team_stats WHERE team_id = ?", Long.class, teamId.get())).isZero();
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM team_members WHERE team_id = ?", Long.class, teamId.get())).isZero();
     }
 
     @Test

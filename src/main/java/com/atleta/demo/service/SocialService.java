@@ -24,6 +24,7 @@ import com.atleta.demo.repository.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -560,11 +561,8 @@ public class SocialService {
 
     public AppNotificationResponse markNotificationAsRead(Long notificationId, UUID playerUuid) {
         PlayerProfile player = getPlayer(playerUuid);
-        AppNotification notification = appNotificationRepository.findById(notificationId)
+        AppNotification notification = appNotificationRepository.findByIdAndRecipient(notificationId, player)
                 .orElseThrow(() -> new IllegalArgumentException("Notificacion no encontrada"));
-        if (!notification.getRecipient().getAtletaUuid().equals(player.getAtletaUuid())) {
-            throw new IllegalArgumentException("La notificacion no pertenece al usuario");
-        }
         notification.setIsRead(true);
         notification.setReadAt(LocalDateTime.now());
         return toNotificationResponse(appNotificationRepository.save(notification));
@@ -604,18 +602,25 @@ public class SocialService {
         String normalizedPlatform = normalizeRequired(request.getPlatform(), "La plataforma es obligatoria");
         String normalizedDeviceId = normalizeOptional(request.getDeviceId());
 
-        PushNotificationToken entity = normalizedDeviceId != null
+        PushNotificationToken byDevice = normalizedDeviceId != null
                 ? pushNotificationTokenRepository.findByRecipientAndDeviceId(player, normalizedDeviceId).orElse(null)
                 : null;
-
-        if (entity == null) {
-            entity = pushNotificationTokenRepository.findByToken(normalizedToken).orElse(null);
+        // Always resolve the requested token, including on device rotation. A
+        // client-supplied token is not proof that the caller owns another account's subscription.
+        PushNotificationToken byToken = pushNotificationTokenRepository.findByToken(normalizedToken).orElse(null);
+        if (byToken != null && !playerUuid.equals(byToken.getRecipient().getAtletaUuid())) {
+            // Even a revoked token needs an explicit verified transfer protocol.
+            throw new IllegalArgumentException("No se puede registrar el token");
         }
+        if (byDevice != null && byToken != null && byDevice != byToken
+                && (byDevice.getId() == null || !byDevice.getId().equals(byToken.getId()))) {
+            throw new IllegalArgumentException("El token ya corresponde a otro dispositivo");
+        }
+        PushNotificationToken entity = byDevice != null ? byDevice : byToken;
 
         if (entity == null) {
             entity = new PushNotificationToken(player, normalizedToken, normalizedPlatform, normalizedDeviceId);
         } else {
-            entity.setRecipient(player);
             entity.setToken(normalizedToken);
             entity.setPlatform(normalizedPlatform);
             entity.setDeviceId(normalizedDeviceId);
@@ -651,7 +656,10 @@ public class SocialService {
             return List.of();
         }
 
-        return playerProfileRepository.searchForSocialLookup(normalized).stream()
+        if (normalized.codePointCount(0, normalized.length()) > 50) {
+            normalized = normalized.substring(0, normalized.offsetByCodePoints(0, 50));
+        }
+        return playerProfileRepository.searchForSocialLookup(normalized, PageRequest.of(0, 12)).stream()
                 .limit(12)
                 .map(player -> new SocialPlayerLookupResponse(
                         player.getAtletaUuid(),

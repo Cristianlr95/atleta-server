@@ -3,6 +3,10 @@ package com.atleta.demo.service;
 import com.atleta.demo.dto.request.CreateMatchInviteRequest;
 import com.atleta.demo.dto.request.CreateMatchInvitesBatchRequest;
 import com.atleta.demo.dto.request.RespondRequestDecision;
+import com.atleta.demo.dto.request.RegisterPushTokenRequest;
+import com.atleta.demo.entity.PushNotificationToken;
+import com.atleta.demo.entity.AppNotification;
+import org.springframework.data.domain.PageRequest;
 import com.atleta.demo.dto.response.MatchInviteDeliveryResponse;
 import com.atleta.demo.dto.response.SocialRequestResponse;
 import com.atleta.demo.entity.Match;
@@ -410,6 +414,73 @@ class SocialServiceTest {
         verify(matchPlayerRepository, times(2)).save(any(MatchPlayer.class));
         verify(matchLiveEventService).publishInviteDecision(
                 eq(match.getId()), eq(waitingInvite.getId()), eq(RequestStatus.ACEPTADA.name()));
+    }
+
+    @Test
+    void registerPushToken_rejectsForeignTokenEvenWhenRevoked() {
+        PushNotificationToken foreign = new PushNotificationToken(requester, "foreign", "android", "device-x");
+        foreign.setActive(false);
+        when(playerProfileRepository.findById(targetUuid)).thenReturn(Optional.of(target));
+        when(pushNotificationTokenRepository.findByToken("foreign")).thenReturn(Optional.of(foreign));
+
+        assertThrows(IllegalArgumentException.class, () -> socialService.registerPushToken(targetUuid, pushRequest("foreign", "device-x")));
+        assertEquals(requesterUuid, foreign.getRecipient().getAtletaUuid());
+        assertEquals(false, foreign.getActive());
+        verify(pushNotificationTokenRepository, never()).save(any(PushNotificationToken.class));
+    }
+
+    @Test
+    void registerPushToken_checksOwnershipBeforeRotatingExistingDevice() {
+        PushNotificationToken foreign = new PushNotificationToken(requester, "foreign", "android", "device-x");
+        PushNotificationToken own = new PushNotificationToken(target, "own", "android", "device-y");
+        when(playerProfileRepository.findById(targetUuid)).thenReturn(Optional.of(target));
+        when(pushNotificationTokenRepository.findByRecipientAndDeviceId(target, "device-y")).thenReturn(Optional.of(own));
+        when(pushNotificationTokenRepository.findByToken("foreign")).thenReturn(Optional.of(foreign));
+
+        assertThrows(IllegalArgumentException.class, () -> socialService.registerPushToken(targetUuid, pushRequest("foreign", "device-y")));
+        assertEquals("own", own.getToken());
+        assertEquals(requesterUuid, foreign.getRecipient().getAtletaUuid());
+        verify(pushNotificationTokenRepository, never()).save(any(PushNotificationToken.class));
+    }
+
+    @Test
+    void registerPushToken_refreshesOwnDeviceWithoutReassignment() {
+        PushNotificationToken own = new PushNotificationToken(target, "old", "android", "device-y");
+        own.setActive(false);
+        when(playerProfileRepository.findById(targetUuid)).thenReturn(Optional.of(target));
+        when(pushNotificationTokenRepository.findByRecipientAndDeviceId(target, "device-y")).thenReturn(Optional.of(own));
+        when(pushNotificationTokenRepository.findByToken("new")).thenReturn(Optional.empty());
+        when(pushNotificationTokenRepository.save(own)).thenReturn(own);
+        var response = socialService.registerPushToken(targetUuid, pushRequest("new", "device-y"));
+        assertEquals("new", own.getToken());
+        assertEquals(targetUuid, response.getPlayerUuid());
+        assertEquals(true, response.getActive());
+        verify(pushNotificationTokenRepository).save(own);
+    }
+
+    @Test
+    void markNotificationAsRead_scopesLookupAndDoesNotWriteMissingOrForeign() {
+        when(playerProfileRepository.findById(targetUuid)).thenReturn(Optional.of(target));
+        when(appNotificationRepository.findByIdAndRecipient(77L, target)).thenReturn(Optional.empty());
+        assertThrows(IllegalArgumentException.class, () -> socialService.markNotificationAsRead(77L, targetUuid));
+        verify(appNotificationRepository, never()).findById(any());
+        verify(appNotificationRepository, never()).save(any(AppNotification.class));
+    }
+
+    @Test
+    void searchPlayers_boundsQueryAndRowsAtRepository() {
+        String longQuery = "a".repeat(80);
+        when(playerProfileRepository.searchForSocialLookup("a".repeat(50), PageRequest.of(0, 12))).thenReturn(List.of(target));
+        assertEquals(1, socialService.searchPlayers(longQuery).size());
+        verify(playerProfileRepository).searchForSocialLookup("a".repeat(50), PageRequest.of(0, 12));
+    }
+
+    private RegisterPushTokenRequest pushRequest(String token, String deviceId) {
+        RegisterPushTokenRequest request = new RegisterPushTokenRequest();
+        request.setToken(token);
+        request.setPlatform("android");
+        request.setDeviceId(deviceId);
+        return request;
     }
 
     private CreateMatchInviteRequest validInviteRequest(UUID requesterUuid, UUID targetUuid, Long teamId) {
