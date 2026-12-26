@@ -77,6 +77,18 @@ jobs:
       - name: Validar migraciones Flyway
         run: ./mvnw -Dflyway.url=jdbc:postgresql://localhost:5432/atleta_test -Dflyway.user=test -Dflyway.password=test -Dflyway.locations=classpath:db/migration flyway:migrate flyway:validate
 
+      - name: Verify team rollback and Social ownership on disposable PostgreSQL
+        env:
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/atleta_test?currentSchema=recovery_qa
+          SPRING_DATASOURCE_USERNAME: test
+          SPRING_DATASOURCE_PASSWORD: test
+          SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+          SPRING_JPA_DATABASE_PLATFORM: org.hibernate.dialect.PostgreSQLDialect
+          SPRING_FLYWAY_SCHEMAS: recovery_qa
+          SPRING_FLYWAY_DEFAULT_SCHEMA: recovery_qa
+          SPRING_FLYWAY_LOCATIONS: classpath:db/migration
+        run: ./mvnw test -Dtest='TeamControllerIntegrationTest#rollsBackTeamAndStatsWhenFounderMembershipFails,SocialControllerIntegrationTest#foreignPushTokenCannotBeReassignedOrRotateAnExistingDevice+foreignAndMissingNotificationAreIndistinguishableAndUnchanged' -Dspring.profiles.active=test
+
       - name: Generar reporte de cobertura
         run: ./mvnw jacoco:report
 

@@ -8,9 +8,12 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface AppNotificationRepository extends JpaRepository<AppNotification, Long> {
+    Optional<AppNotification> findByIdAndRecipient(Long id, PlayerProfile recipient);
+
     @Query("""
         SELECT n FROM AppNotification n
         WHERE n.recipient = :recipient
