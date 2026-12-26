@@ -352,6 +352,7 @@ public class MatchService {
 
         Set<UUID> homeSet = new HashSet<>(safeHome);
         Set<UUID> awaySet = new HashSet<>(safeAway);
+        matchRosterPolicy.validateExternalMembershipAssignments(match, players, homeSet, awaySet);
 
         for (MatchPlayer player : players) {
             UUID playerUuid = player.getPlayer().getAtletaUuid();

@@ -3,11 +3,14 @@ package com.atleta.demo.service;
 import com.atleta.demo.entity.Athlete;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.MatchPlayer;
+import com.atleta.demo.entity.MatchTeam;
+import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.enums.GenderType;
 import com.atleta.demo.enums.MatchGenderCategory;
 import com.atleta.demo.enums.MatchMode;
 import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchType;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -52,6 +55,30 @@ class MatchRosterPolicyTest {
                 () -> policy.validateTeamAssignmentWindow(started)
         );
         assertEquals("Los equipos se bloquean al comenzar el partido", startedException.getMessage());
+    }
+
+    @Test
+    void externalClubsCannotSwapTheirMembersBetweenSides() {
+        Match match = new Match();
+        match.setMatchType(MatchType.FRIENDLY);
+        Team home = new Team();
+        home.setId(8L);
+        Team away = new Team();
+        away.setId(9L);
+        match.setMatchTeams(List.of(new MatchTeam(match, home, true), new MatchTeam(match, away, false)));
+        MatchPlayer local = matchPlayer(player(GenderType.MASCULINO));
+        local.setTeam(home);
+        MatchPlayer visitor = matchPlayer(player(GenderType.MASCULINO));
+        visitor.setTeam(away);
+        var localId = local.getPlayer().getAtletaUuid();
+        var visitorId = visitor.getPlayer().getAtletaUuid();
+        assertDoesNotThrow(() -> policy.validateExternalMembershipAssignments(
+                match, List.of(local, visitor), Set.of(localId), Set.of(visitorId)));
+        assertThrows(IllegalArgumentException.class, () -> policy.validateExternalMembershipAssignments(
+                match, List.of(local, visitor), Set.of(visitorId), Set.of(localId)));
+        match.setMatchType(MatchType.INTERNAL);
+        assertDoesNotThrow(() -> policy.validateExternalMembershipAssignments(
+                match, List.of(local, visitor), Set.of(visitorId), Set.of(localId)));
     }
 
     @Test
