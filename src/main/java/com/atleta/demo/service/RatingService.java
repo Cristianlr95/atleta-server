@@ -4,6 +4,7 @@ import com.atleta.demo.dto.request.PlayerPerformanceDto;
 import com.atleta.demo.dto.request.RatingCalculationRequest;
 import com.atleta.demo.dto.request.RotativeGoalkeeperRequest;
 import com.atleta.demo.dto.response.LeaderboardEntryResponse;
+import com.atleta.demo.dto.response.LeaderboardSnapshotResponse;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.PlayerPosition;
 import com.atleta.demo.entity.PlayerProfile;
@@ -866,6 +867,11 @@ public class RatingService {
 
     @Transactional(readOnly = true)
     public List<LeaderboardEntryResponse> getLeaderboard(RoleType roleType, Integer limit) {
+        return getLeaderboardSnapshot(roleType, limit, null).entries();
+    }
+
+    @Transactional(readOnly = true)
+    public LeaderboardSnapshotResponse getLeaderboardSnapshot(RoleType roleType, Integer limit, UUID viewerUuid) {
         int resolvedLimit = resolveLeaderboardLimit(limit);
         List<PlayerRating> ratings = roleType != null
                 ? playerRatingRepository.findByRoleType(roleType)
@@ -913,6 +919,8 @@ public class RatingService {
 
         List<LeaderboardEntryResponse> rows = new java.util.ArrayList<>();
         Set<UUID> processed = new HashSet<>();
+        Integer viewerRank = null;
+        BigDecimal viewerScore = null;
 
         for (PlayerRating rating : ratings) {
             if (rating == null || rating.getPlayerProfile() == null || rating.getPlayerProfile().getAtletaUuid() == null) {
@@ -931,15 +939,19 @@ public class RatingService {
             }
 
             processed.add(playerUuid);
+            if (playerUuid.equals(viewerUuid)) {
+                viewerRank = processed.size();
+                viewerScore = roleType == null ? overallScores.get(playerUuid) : rating.getCurrentRating();
+            }
+            if (rows.size() >= resolvedLimit) {
+                continue;
+            }
             LeaderboardEntryResponse row = toLeaderboardRow(rating, roleType);
             if (roleType == null) {
                 row.setScore(overallScores.get(playerUuid));
                 row.setRating(overallScores.get(playerUuid));
             }
             rows.add(row);
-            if (rows.size() >= resolvedLimit) {
-                break;
-            }
         }
 
         var goals = roleType == null
@@ -963,7 +975,9 @@ public class RatingService {
                 row.setResultsForRole(playerGoals.roleResults());
             }
         }
-        return rows;
+        return new LeaderboardSnapshotResponse(rows, new LeaderboardSnapshotResponse.Position(
+                viewerRank, processed.size(), viewerScore,
+                viewerRank == null ? (roleType == null ? "NO_ELIGIBLE_GLOBAL_HISTORY" : "NO_ELIGIBLE_ROLE_HISTORY") : null));
     }
 
     /**

@@ -77,7 +77,7 @@ jobs:
       - name: Validar migraciones Flyway
         run: ./mvnw -Dflyway.url=jdbc:postgresql://localhost:5432/atleta_test -Dflyway.user=test -Dflyway.password=test -Dflyway.locations=classpath:db/migration flyway:migrate flyway:validate
 
-      - name: Verify team rollback and Social ownership on disposable PostgreSQL
+      - name: Verify team rollback, Social ownership and login alias on disposable PostgreSQL
         env:
           SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/atleta_test?currentSchema=recovery_qa
           SPRING_DATASOURCE_USERNAME: test
@@ -87,7 +87,7 @@ jobs:
           SPRING_FLYWAY_SCHEMAS: recovery_qa
           SPRING_FLYWAY_DEFAULT_SCHEMA: recovery_qa
           SPRING_FLYWAY_LOCATIONS: classpath:db/migration
-        run: ./mvnw test -Dtest='TeamControllerIntegrationTest#rollsBackTeamAndStatsWhenFounderMembershipFails,SocialControllerIntegrationTest#foreignPushTokenCannotBeReassignedOrRotateAnExistingDevice+foreignAndMissingNotificationAreIndistinguishableAndUnchanged' -Dspring.profiles.active=test
+        run: ./mvnw test -Dtest='TeamControllerIntegrationTest#rollsBackTeamAndStatsWhenFounderMembershipFails,SocialControllerIntegrationTest#foreignPushTokenCannotBeReassignedOrRotateAnExistingDevice+foreignAndMissingNotificationAreIndistinguishableAndUnchanged,AthleteControllerIntegrationTest#loginWithUniqueAliasAndEmailResolvesSameAccountAndRejectsUnsafeAliases,PlayerProfileControllerIntegrationTest#normalizedAliasWritesRejectNewCollisionsAndPreserveOwnProfileEdits,LeaderboardSnapshotIntegrationTest' -Dspring.profiles.active=test
 
       - name: Generar reporte de cobertura
         run: ./mvnw jacoco:report
