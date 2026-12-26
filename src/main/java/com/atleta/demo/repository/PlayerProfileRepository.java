@@ -1,6 +1,7 @@
 package com.atleta.demo.repository;
 
 import com.atleta.demo.entity.PlayerProfile;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -107,7 +108,7 @@ public interface PlayerProfileRepository extends JpaRepository<PlayerProfile, UU
            OR LOWER(COALESCE(p.athlete.email, '')) LIKE LOWER(CONCAT('%', :query, '%'))
         ORDER BY p.createdAt DESC
     """)
-    List<PlayerProfile> searchForSocialLookup(@Param("query") String query);
+    List<PlayerProfile> searchForSocialLookup(@Param("query") String query, Pageable pageable);
 
     /**
      * Obtiene estadísticas básicas de trust scores

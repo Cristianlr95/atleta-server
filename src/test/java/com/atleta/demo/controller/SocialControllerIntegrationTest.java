@@ -125,6 +125,49 @@ class SocialControllerIntegrationTest {
     }
 
     @Test
+    void foreignPushTokenCannotBeReassignedOrRotateAnExistingDevice() throws Exception {
+        UUID other = insertFriendshipPlayer();
+        String foreignToken = "qa-" + UUID.randomUUID();
+        String ownToken = "qa-" + UUID.randomUUID();
+        String foreignDevice = "qa-" + UUID.randomUUID();
+        String ownDevice = "qa-" + UUID.randomUUID();
+        String endpoint = "/api/v1/social/notifications/push-tokens";
+        for (var entry : List.of(
+                Map.entry(playerUuid, Map.of("token", foreignToken, "platform", "android", "deviceId", foreignDevice)),
+                Map.entry(other, Map.of("token", ownToken, "platform", "android", "deviceId", ownDevice)))) {
+            mockMvc.perform(post(endpoint).with(jwtFor(entry.getKey())).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(entry.getValue())))
+                    .andExpect(status().isCreated());
+        }
+        for (String device : List.of(foreignDevice, ownDevice)) {
+            mockMvc.perform(post(endpoint).with(jwtFor(other)).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("token", foreignToken, "platform", "android", "deviceId", device))))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        }
+        Assertions.assertEquals(playerUuid, jdbcTemplate.queryForObject(
+                "SELECT recipient_user_id FROM push_notification_tokens WHERE token = ?", UUID.class, foreignToken));
+        Assertions.assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM push_notification_tokens WHERE token = ? AND recipient_user_id = ?", Integer.class, ownToken, other));
+    }
+
+    @Test
+    void foreignAndMissingNotificationAreIndistinguishableAndUnchanged() throws Exception {
+        UUID other = insertFriendshipPlayer();
+        String title = "qa-" + UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO notifications (recipient_user_id, type, title, message, is_read, created_at, updated_at, version)
+                VALUES (?, 'INVITACION_PARTIDO', ?, 'qa', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+                """, other, title);
+        Long foreignId = jdbcTemplate.queryForObject("SELECT id FROM notifications WHERE title = ?", Long.class, title);
+        for (long id : new long[]{foreignId, Long.MAX_VALUE}) {
+            mockMvc.perform(put("/api/v1/social/notifications/{id}/read", id)
+                            .with(jwtFor(playerUuid)).param("playerUuid", playerUuid.toString()))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("SOCIAL_REQUEST_INVALID"));
+        }
+        Assertions.assertEquals(Boolean.FALSE, jdbcTemplate.queryForObject("SELECT is_read FROM notifications WHERE id = ?", Boolean.class, foreignId));
+    }
+
+    @Test
     void revokePushToken_shouldDeactivateOnlyTheAuthenticatedDeviceToken() throws Exception {
         jdbcTemplate.update(
                 "INSERT INTO push_notification_tokens (recipient_user_id, token, platform, device_id, is_active, last_seen_at, created_at, updated_at, version) VALUES (?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
