@@ -84,6 +84,14 @@ public class ApiExceptionHandler {
         );
     }
 
+    @ExceptionHandler(FriendshipConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleFriendshipConflict(
+            FriendshipConflictException ex, WebRequest request) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(
+                createErrorResponse(ex.getErrorCode(), ex.getMessage(), HttpStatus.CONFLICT, request)
+        );
+    }
+
     @ExceptionHandler(CaptainTransferRequiredException.class)
     public ResponseEntity<Map<String, Object>> handleCaptainTransferRequired(
             CaptainTransferRequiredException ex, WebRequest request) {
