@@ -1,5 +1,6 @@
 package com.atleta.demo.repository;
 
+import com.atleta.demo.entity.Athlete;
 import com.atleta.demo.entity.PlayerProfile;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -30,6 +31,14 @@ public interface PlayerProfileRepository extends JpaRepository<PlayerProfile, UU
      * @return Optional con el perfil si existe
      */
     Optional<PlayerProfile> findByAlias(String alias);
+
+    // Do not assume historical aliases are unique. Fetch at most two active identities
+    // so login can reject ambiguity without inspecting the passwords of multiple users.
+    @Query("""
+        SELECT a FROM PlayerProfile p JOIN p.athlete a
+        WHERE LOWER(TRIM(p.alias)) = LOWER(:alias) AND a.deletedAt IS NULL
+    """)
+    List<Athlete> findActiveAthletesForLoginAlias(@Param("alias") String alias, Pageable pageable);
 
     /**
      * Verifica si existe un perfil con el alias especificado

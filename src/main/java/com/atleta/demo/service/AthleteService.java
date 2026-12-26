@@ -8,6 +8,7 @@ import com.atleta.demo.repository.PlayerProfileRepository;
 import com.atleta.demo.repository.RefreshSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +41,7 @@ public class AthleteService {
     private final AthleteRepository athleteRepository;
     private final PlayerProfileRepository playerProfileRepository;
     private final PasswordEncoder passwordEncoder;
+    private final String unmatchedLoginHash;
     private final TeamService teamService;
     private final RefreshSessionRepository refreshSessionRepository;
 
@@ -53,6 +55,8 @@ public class AthleteService {
         this.athleteRepository = athleteRepository;
         this.playerProfileRepository = playerProfileRepository;
         this.passwordEncoder = passwordEncoder;
+        // Keep a password-hash check on missing/ambiguous/passwordless accounts, too.
+        this.unmatchedLoginHash = passwordEncoder.encode(UUID.randomUUID().toString());
         this.teamService = teamService;
         this.refreshSessionRepository = refreshSessionRepository;
     }
@@ -117,51 +121,50 @@ public class AthleteService {
                 .map(this::convertToResponse);
     }
 
-    /**
-     * Autentica un atleta con email y contraseña.
-     * 
-     * @param email Email del atleta
-     * @param password Contraseña en texto plano
-     * @return Optional con el atleta si las credenciales son válidas
-     */
+    /** Authenticates a password account through its email or an unambiguous sports alias. */
     @Transactional(readOnly = true)
-    public Optional<AthleteResponse> authenticate(String email, String password) {
-        return authenticateEntity(email, password).map(this::convertToResponse);
+    public Optional<AthleteResponse> authenticate(String identifier, String password) {
+        return authenticateEntity(identifier, password).map(this::convertToResponse);
     }
 
-    /**
-     * Autentica un atleta con email y contrase\u00f1a y retorna la entidad completa.
-     * 
-     * @param email Email del atleta
-     * @param password Contrase\u00f1a en texto plano
-     * @return Optional con la entidad Athlete si las credenciales son v\u00e1lidas
-     */
     @Transactional(readOnly = true)
-    public Optional<Athlete> authenticateEntity(String email, String password) {
-        logger.debug("Intentando autenticar atleta con email: {}", email);
+    public Optional<Athlete> authenticateEntity(String identifier, String password) {
+        Optional<Athlete> candidate = resolveLoginIdentity(identifier)
+                .filter(athlete -> athlete.getDeletedAt() == null)
+                .filter(athlete -> athlete.getPasswordHash() != null && !athlete.getPasswordHash().isBlank());
 
-        Optional<Athlete> athleteOpt = athleteRepository.findByEmail(email);
-        String canonicalEmail = email.toLowerCase(Locale.ROOT);
-        if (!email.equals(canonicalEmail)) {
-            // Keep exact matches for legacy accounts before falling back to the registration format.
-            athleteOpt = athleteOpt.or(() -> athleteRepository.findByEmail(canonicalEmail));
+        // Never try a provided password against more than one account or authenticate
+        // an unavailable identity even if it happens to match the dummy hash.
+        String hash = candidate.map(Athlete::getPasswordHash).orElse(unmatchedLoginHash);
+        boolean matches = passwordEncoder.matches(password, hash);
+        return matches ? candidate : Optional.empty();
+    }
+
+    private Optional<Athlete> resolveLoginIdentity(String identifier) {
+        if (identifier == null) {
+            return Optional.empty();
         }
-        
-        if (athleteOpt.isPresent()) {
-            Athlete athlete = athleteOpt.get();
-            
-            // Verificar contrase\u00f1a
-            if (passwordEncoder.matches(password, athlete.getPasswordHash())) {
-                logger.info("Autenticaci\u00f3n exitosa para atleta: {}", email);
-                return Optional.of(athlete);
-            } else {
-                logger.warn("Contrase\u00f1a incorrecta para atleta: {}", email);
-            }
-        } else {
-            logger.warn("No se encontr\u00f3 atleta con email: {}", email);
+        String value = identifier.strip();
+        if (value.isEmpty() || value.length() > 255) {
+            return Optional.empty();
         }
 
-        return Optional.empty();
+        // Reserve '@' for the email namespace. Never fall back to a matching alias:
+        // an email-shaped alias must not shadow an email account.
+        if (value.indexOf('@') >= 0) {
+            Optional<Athlete> exactEmail = athleteRepository.findByEmail(value);
+            String canonicalEmail = value.toLowerCase(Locale.ROOT);
+            return exactEmail.isPresent() || value.equals(canonicalEmail)
+                    ? exactEmail
+                    : athleteRepository.findByEmail(canonicalEmail);
+        }
+
+        if (value.length() > 50) {
+            return Optional.empty();
+        }
+        List<Athlete> matches = playerProfileRepository.findActiveAthletesForLoginAlias(
+                value, PageRequest.of(0, 2));
+        return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
     /**

@@ -86,29 +86,27 @@ public class AthleteController {
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Autenticar atleta", description = "Autentica un atleta con email y contrasena")
+    @Operation(summary = "Autenticar atleta", description = "Autentica un atleta con correo o alias deportivo unico y contrasena. El campo JSON email se conserva.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Autenticacion exitosa"),
             @ApiResponse(responseCode = "400", description = "Datos de entrada invalidos"),
             @ApiResponse(responseCode = "401", description = "Credenciales invalidas")
     })
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
-        logger.info("Intento de login para email: {}", request.getEmail());
-
         Optional<Athlete> athleteOpt = athleteService.authenticateEntity(
                 request.getEmail(), request.getPassword());
 
         if (athleteOpt.isPresent()) {
             try {
                 AuthResponse response = sessionLifecycleService.createSession(athleteOpt.get());
-                logger.info("Login exitoso para email: {}", request.getEmail());
+                logger.info("Login exitoso");
                 return ResponseEntity.ok(response);
             } catch (IllegalArgumentException exception) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
             }
         }
 
-        logger.warn("Login fallido para email: {}", request.getEmail());
+        logger.warn("Login fallido");
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
     }
 

@@ -1,7 +1,7 @@
 package com.atleta.demo.dto.request;
 
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 /**
  * DTO para la autenticación de atletas.
@@ -10,10 +10,11 @@ import jakarta.validation.constraints.NotBlank;
 public class LoginRequest {
 
     /**
-     * Email del atleta
+     * Identificador de inicio de sesión: correo o alias deportivo. Se conserva
+     * el nombre JSON histórico `email` para los clientes existentes.
      */
-    @Email(message = "El email debe tener un formato válido")
-    @NotBlank(message = "El email es obligatorio")
+    @NotBlank(message = "El identificador es obligatorio")
+    @Size(max = 255, message = "El identificador no puede exceder 255 caracteres")
     private String email;
 
     /**
@@ -50,8 +51,6 @@ public class LoginRequest {
 
     @Override
     public String toString() {
-        return "LoginRequest{" +
-                "email='" + email + '\'' +
-                '}';
+        return "LoginRequest{[redacted]}";
     }
 }

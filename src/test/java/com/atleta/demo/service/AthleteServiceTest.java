@@ -11,8 +11,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -57,6 +60,7 @@ class AthleteServiceTest {
         sampleAthlete.setPasswordHash("hashedPassword");
         sampleAthlete.setNombre("Test Athlete");
 
+        when(passwordEncoder.encode(anyString())).thenReturn("dummyHash");
         athleteService = new AthleteService(athleteRepository, playerProfileRepository, passwordEncoder, teamService,
                 refreshSessionRepository);
     }
@@ -90,7 +94,7 @@ class AthleteServiceTest {
 
         assertEquals("Ya existe un atleta con el email: " + validRequest.getEmail(), exception.getMessage());
         verify(athleteRepository).existsByEmail(validRequest.getEmail());
-        verify(passwordEncoder, never()).encode(anyString());
+        verify(passwordEncoder, never()).encode(validRequest.getPassword());
         verify(athleteRepository, never()).saveAndFlush(any(Athlete.class));
     }
 
@@ -187,5 +191,48 @@ class AthleteServiceTest {
         Optional<AthleteResponse> result = athleteService.authenticate(email, wrongPassword);
 
         assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void authenticate_AliasTrimsInputAndUsesOnlyOneIdentity() {
+        when(playerProfileRepository.findActiveAthletesForLoginAlias("Potro", PageRequest.of(0, 2)))
+                .thenReturn(List.of(sampleAthlete));
+        when(passwordEncoder.matches("password123", sampleAthlete.getPasswordHash())).thenReturn(true);
+
+        assertEquals(sampleAthlete.getAtletaUuid(),
+                athleteService.authenticate("  Potro  ", "password123").orElseThrow().getAtletaUuid());
+        verifyNoInteractions(athleteRepository);
+    }
+
+    @Test
+    void authenticate_AmbiguousAliasFailsClosedEvenIfDummyHashMatches() {
+        Athlete another = new Athlete("other@example.com", "otherHash", "Other");
+        when(playerProfileRepository.findActiveAthletesForLoginAlias("Potro", PageRequest.of(0, 2)))
+                .thenReturn(List.of(sampleAthlete, another));
+        when(passwordEncoder.matches("password123", "dummyHash")).thenReturn(true);
+
+        assertTrue(athleteService.authenticateEntity("Potro", "password123").isEmpty());
+        verify(passwordEncoder, never()).matches(anyString(), eq(sampleAthlete.getPasswordHash()));
+        verify(passwordEncoder, never()).matches(anyString(), eq(another.getPasswordHash()));
+    }
+
+    @Test
+    void authenticate_EmailNamespaceNeverFallsBackToAlias() {
+        when(athleteRepository.findByEmail("missing@example.com")).thenReturn(Optional.empty());
+        when(passwordEncoder.matches("password123", "dummyHash")).thenReturn(false);
+
+        assertTrue(athleteService.authenticateEntity("missing@example.com", "password123").isEmpty());
+        verifyNoInteractions(playerProfileRepository);
+        verify(passwordEncoder).matches("password123", "dummyHash");
+    }
+
+    @Test
+    void authenticate_DeletedIdentityNeverGetsSession() {
+        sampleAthlete.setDeletedAt(LocalDateTime.now());
+        when(athleteRepository.findByEmail(sampleAthlete.getEmail())).thenReturn(Optional.of(sampleAthlete));
+        when(passwordEncoder.matches("password123", "dummyHash")).thenReturn(false);
+
+        assertTrue(athleteService.authenticateEntity(sampleAthlete.getEmail(), "password123").isEmpty());
+        verify(passwordEncoder, never()).matches(anyString(), eq(sampleAthlete.getPasswordHash()));
     }
 }
