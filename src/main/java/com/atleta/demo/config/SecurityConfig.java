@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -98,6 +99,13 @@ public class SecurityConfig {
                     .requestMatchers("/uploads/**").permitAll()
                     .requestMatchers("/actuator/health").permitAll()
                     .requestMatchers("/actuator/health/**").permitAll()
+                    // Competitive rewards are computed by server-side services, never by client writes.
+                    .requestMatchers(HttpMethod.POST,
+                        "/api/v1/ratings/update",
+                        "/api/v1/ratings/update-rotative-goalkeeper").denyAll()
+                    .requestMatchers(HttpMethod.PUT,
+                        "/api/v1/player-profiles/trust-score",
+                        "/api/v1/player-profiles/*/positions/*/experience").denyAll()
                     .anyRequest().authenticated();
             })
             .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));

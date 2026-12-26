@@ -9,6 +9,8 @@ import com.atleta.demo.entity.PlayerPosition;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Position;
 import com.atleta.demo.entity.Team;
+import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchValidationStatus;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.MatchMvpVoteRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
@@ -107,6 +109,8 @@ class MatchMvpServiceTest {
 
         match = new Match();
         match.setId(100L);
+        match.setEstado(MatchStatus.FINALIZADO);
+        match.setValidationStatus(MatchValidationStatus.VALID);
         match.setFinalizedAt(LocalDateTime.now().minusMinutes(30));
     }
 
@@ -268,6 +272,37 @@ class MatchMvpServiceTest {
         serviceWithoutBonus.getMvpState(100L, voter.getAtletaUuid());
 
         verify(playerHistoryRepository, never()).applyMvpBonusXpIfNotApplied(any(), any(), any());
+    }
+
+    @Test
+    void invalidMatchWithFinalizedTimestampCannotReadOrVoteMvp() {
+        match.setEstado(MatchStatus.INVALIDO);
+        match.setValidationStatus(MatchValidationStatus.INVALID_STATE);
+        assertMvpRejectedWithoutWrites();
+    }
+
+    @Test
+    void finalizedMatchWithPendingValidationCannotReadOrVoteMvp() {
+        match.setValidationStatus(MatchValidationStatus.PENDING);
+        assertMvpRejectedWithoutWrites();
+    }
+
+    @Test
+    void finalizedMatchWithInvalidValidationCannotReadOrVoteMvp() {
+        match.setValidationStatus(MatchValidationStatus.INVALID_CONFIRMATION_THRESHOLD);
+        assertMvpRejectedWithoutWrites();
+    }
+
+    private void assertMvpRejectedWithoutWrites() {
+        when(matchRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(match));
+        assertThrows(IllegalArgumentException.class,
+                () -> serviceWithBonus.getMvpState(100L, voter.getAtletaUuid()));
+        assertThrows(IllegalArgumentException.class,
+                () -> serviceWithBonus.vote(100L, voter.getAtletaUuid(), candidateA.getAtletaUuid()));
+        verify(matchRepository, never()).save(any());
+        verify(matchMvpVoteRepository, never()).save(any());
+        verify(playerHistoryRepository, never()).applyMvpBonusXpIfNotApplied(any(), any(), any());
+        verify(playerPositionRepository, never()).save(any());
     }
 
     private MatchPlayer confirmed(PlayerProfile profile) {

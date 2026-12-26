@@ -551,18 +551,11 @@ public class RatingService {
         }
     }
 
+    /** Legacy manual entry point: competitive writes must originate from match closure. */
     public void updateRotativeGoalkeeperRatings(Long matchId, MatchResultType matchResult) {
-        logger.info("Iniciando actualización de calificaciones de arquero rotativo para partido {}", matchId);
         validateRotativeGoalkeeperInput(matchId, matchResult);
-
-        Match match = matchRepository.findById(matchId)
-                .orElseThrow(() -> new MatchNotFoundException(
-                        "El partido con ID " + matchId + " no existe", matchId));
-        List<PlayerRating> goalkeeperRatings = playerRatingRepository.findByRoleType(RoleType.ARQUERO);
-
-        for (PlayerRating goalkeeperRating : goalkeeperRatings) {
-            processRotativeGoalkeeperUpdate(match, goalkeeperRating, matchResult, false);
-        }
+        throw new org.springframework.security.access.AccessDeniedException(
+                "La actualizacion manual de arquero rotativo esta deshabilitada");
     }
     /**
      * Procesa la actualizaciÃ³n de calificaciÃ³n de arquero rotativo para un jugador individual.
@@ -876,7 +869,47 @@ public class RatingService {
         int resolvedLimit = resolveLeaderboardLimit(limit);
         List<PlayerRating> ratings = roleType != null
                 ? playerRatingRepository.findByRoleType(roleType)
-                : playerRatingRepository.findActivePlayerRatings();
+                : playerRatingRepository.findRatingsForGlobalLeaderboard();
+
+        // Global OVR must use the same formula as the player profile, before truncating.
+        // The repository selects accounts with finalized player history before scoring.
+        Map<UUID, BigDecimal> overallScores = roleType == null
+                ? calculateHybridOVRBatch(ratings.stream()
+                    .filter(r -> r != null && r.getPlayerProfile() != null)
+                    .map(r -> r.getPlayerProfile().getAtletaUuid())
+                    .filter(java.util.Objects::nonNull).distinct().toList())
+                : Map.of();
+        if (roleType == null) {
+            ratings = ratings.stream()
+                    .filter(r -> r != null && r.getPlayerProfile() != null
+                            && overallScores.containsKey(r.getPlayerProfile().getAtletaUuid()))
+                    .sorted(java.util.Comparator
+                            .comparing((PlayerRating r) -> overallScores.get(r.getPlayerProfile().getAtletaUuid()),
+                                    java.util.Comparator.reverseOrder())
+                            .thenComparing(r -> r.getPlayerProfile().getAlias(),
+                                    java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+                            .thenComparing(r -> r.getPlayerProfile().getAtletaUuid().toString())
+                            .thenComparing(PlayerRating::getCurrentRating, java.util.Comparator.reverseOrder())
+                            .thenComparing(r -> r.getRoleType().name())
+                            .thenComparing(r -> r.getPriorityLevel().name()))
+                    .toList();
+        } else {
+            // Role rankings require actual participation, not just initialized ratings.
+            ratings = ratings.stream()
+                    .filter(r -> r != null && r.getPlayerProfile() != null
+                            && r.getPlayerProfile().getAtletaUuid() != null
+                            && r.getCurrentRating() != null)
+                    .sorted(java.util.Comparator
+                            .comparing(PlayerRating::getCurrentRating, java.util.Comparator.reverseOrder())
+                            .thenComparing(r -> r.getPlayerProfile().getAlias(),
+                                    java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+                            .thenComparing(r -> r.getPlayerProfile().getAtletaUuid().toString())
+                            .thenComparing(r -> r.getPriorityLevel().name()))
+                    .toList();
+        }
+        Map<UUID, RankingStatsService.Goals> roleStats = roleType == null ? Map.of()
+                : rankingGoalsService.calculate(ratings.stream()
+                        .map(r -> r.getPlayerProfile().getAtletaUuid()).distinct().toList(), null, roleType);
 
         List<LeaderboardEntryResponse> rows = new java.util.ArrayList<>();
         Set<UUID> processed = new HashSet<>();
@@ -887,23 +920,43 @@ public class RatingService {
             }
 
             UUID playerUuid = rating.getPlayerProfile().getAtletaUuid();
+            if (roleType != null) {
+                var stats = roleStats.get(playerUuid);
+                if (stats == null || stats.roleMatches() <= 0) {
+                    continue;
+                }
+            }
             if (processed.contains(playerUuid)) {
                 continue;
             }
 
             processed.add(playerUuid);
-            rows.add(toLeaderboardRow(rating, roleType));
+            LeaderboardEntryResponse row = toLeaderboardRow(rating, roleType);
+            if (roleType == null) {
+                row.setScore(overallScores.get(playerUuid));
+                row.setRating(overallScores.get(playerUuid));
+            }
+            rows.add(row);
             if (rows.size() >= resolvedLimit) {
                 break;
             }
         }
 
-        var goals = rankingGoalsService.calculate(rows.stream().map(LeaderboardEntryResponse::getPlayerProfileId).toList(), null, roleType);
+        var goals = roleType == null
+                ? rankingGoalsService.calculate(rows.stream().map(LeaderboardEntryResponse::getPlayerProfileId).toList(), null, null)
+                : roleStats;
         for (var row : rows) {
             var playerGoals = goals.get(row.getPlayerProfileId());
+            row.setMatchesPlayed(playerGoals == null ? 0 : Math.toIntExact(
+                    roleType == null ? playerGoals.matches() : playerGoals.roleMatches()));
+            row.setWins(playerGoals == null ? 0L : (roleType == null ? playerGoals.wins() : playerGoals.roleWins()));
+            row.setLosses(playerGoals == null ? 0L : (roleType == null ? playerGoals.losses() : playerGoals.roleLosses()));
+            row.setDraws(playerGoals == null ? 0L : (roleType == null ? playerGoals.draws() : playerGoals.roleDraws()));
             if (playerGoals != null) {
                 row.setGoalsScored(playerGoals.total());
                 row.setGoalsForRole(playerGoals.role());
+                row.setAssistsMade(playerGoals.assists());
+                row.setAssistsForRole(playerGoals.roleAssists());
                 row.setMvpCount(playerGoals.mvpTotal());
                 row.setMvpForRole(playerGoals.mvpRole());
                 row.setRecentResults(playerGoals.recentResults());
@@ -944,12 +997,6 @@ public class RatingService {
     private LeaderboardEntryResponse toLeaderboardRow(PlayerRating rating, RoleType filterRole) {
         UUID playerUuid = rating.getPlayerProfile().getAtletaUuid();
         String alias = rating.getPlayerProfile().getAlias();
-        Object[] resultBreakdown = normalizeAggregateRow(ratingHistoryRepository.getResultBreakdownByPlayerProfileId(playerUuid));
-
-        long wins = asLong(resultBreakdown, 0);
-        long losses = asLong(resultBreakdown, 1);
-        long draws = asLong(resultBreakdown, 2);
-        int matches = rating.getMatchesPlayed() != null ? rating.getMatchesPlayed() : (int) (wins + losses + draws);
 
         LeaderboardEntryResponse row = new LeaderboardEntryResponse();
         row.setPlayerProfileId(playerUuid);
@@ -959,10 +1006,6 @@ public class RatingService {
         row.setScore(rating.getCurrentRating());
         row.setRating(rating.getCurrentRating());
         row.setRoleType(filterRole != null ? filterRole : rating.getRoleType());
-        row.setMatchesPlayed(matches);
-        row.setWins(wins);
-        row.setLosses(losses);
-        row.setDraws(draws);
         return row;
     }
 
@@ -971,13 +1014,6 @@ public class RatingService {
             return 50;
         }
         return Math.min(requestedLimit, 200);
-    }
-
-    private long asLong(Object[] values, int index) {
-        if (values == null || index >= values.length || values[index] == null) {
-            return 0L;
-        }
-        return ((Number) values[index]).longValue();
     }
 
     /**
@@ -1345,9 +1381,7 @@ public class RatingService {
         
         // EstadÃ­sticas generales
         stats.setTotalRatings(ratings.size());
-        stats.setTotalMatchesPlayed(ratings.stream()
-                .mapToInt(PlayerRating::getMatchesPlayed)
-                .sum());
+        stats.setTotalMatchesPlayed(Math.toIntExact(rankingGoalsService.countFinalizedMatches(playerProfileId)));
         
         logger.info("EstadÃ­sticas completas calculadas para jugador {}: OVR={}, ClasificaciÃ³n={}", 
                    playerProfileId, hybridOVR, stats.getClassification());

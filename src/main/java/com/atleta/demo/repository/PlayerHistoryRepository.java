@@ -45,17 +45,30 @@ public interface PlayerHistoryRepository extends JpaRepository<PlayerHistory, Lo
             """)
     List<GoalTotals> summarizeGoals(@Param("playerIds") List<UUID> playerIds, @Param("teamId") Long teamId);
 
+    @Query("SELECT COUNT(DISTINCT ph.match.id) FROM PlayerHistory ph "
+            + "WHERE ph.player.atletaUuid = :playerId AND ph.match.estado = 'FINALIZADO'")
+    long countFinalizedMatches(@Param("playerId") UUID playerId);
+
     interface RankingGoals {
         UUID getPlayerUuid();
         String getPositionName();
         Long getGoals();
+        Long getAssists();
         Long getMvps();
+        Long getMatches();
+        Long getWins();
+        Long getLosses();
+        Long getDraws();
     }
 
     @Query("""
             SELECT ph.player.atletaUuid AS playerUuid, ph.position.nombre AS positionName,
-                   SUM(ph.goles) AS goals,
-                   SUM(CASE WHEN winner.atletaUuid = ph.player.atletaUuid THEN 1 ELSE 0 END) AS mvps
+                   SUM(ph.goles) AS goals, SUM(ph.asistencias) AS assists,
+                   SUM(CASE WHEN winner.atletaUuid = ph.player.atletaUuid THEN 1 ELSE 0 END) AS mvps,
+                   COUNT(DISTINCT ph.match.id) AS matches,
+                   SUM(CASE WHEN ph.resultado = 'VICTORIA' THEN 1 ELSE 0 END) AS wins,
+                   SUM(CASE WHEN ph.resultado = 'DERROTA' THEN 1 ELSE 0 END) AS losses,
+                   SUM(CASE WHEN ph.resultado = 'EMPATE' THEN 1 ELSE 0 END) AS draws
             FROM PlayerHistory ph LEFT JOIN ph.match.mvpUser winner
             WHERE ph.player.atletaUuid IN :playerIds AND ph.match.estado = 'FINALIZADO'
               AND (:teamId = -1 OR ph.team.id = :teamId)

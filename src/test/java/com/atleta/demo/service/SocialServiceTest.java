@@ -183,7 +183,7 @@ class SocialServiceTest {
         var decision = new RespondRequestDecision();
         decision.setActorUuid(requesterUuid);
         decision.setAccept(true);
-        when(friendshipRepository.findById(1L)).thenReturn(Optional.of(new Friendship(requester, target)));
+        when(friendshipRepository.findFriendshipForUpdate(1L)).thenReturn(Optional.of(new Friendship(requester, target)));
         when(teamInviteRepository.findById(2L)).thenReturn(Optional.of(new TeamInvite(matchTeam, requester, target, null)));
         when(matchInviteRepository.findById(3L)).thenReturn(Optional.of(new MatchInvite(match, matchTeam, requester, target, null)));
 

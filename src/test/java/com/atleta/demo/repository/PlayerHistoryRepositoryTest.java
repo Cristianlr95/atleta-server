@@ -5,6 +5,9 @@ import com.atleta.demo.enums.MatchMode;
 import com.atleta.demo.enums.MatchResult;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.RoleType;
+import com.atleta.demo.enums.PriorityLevel;
+import com.atleta.demo.service.RatingService;
+import java.math.BigDecimal;
 import com.atleta.demo.service.RankingStatsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +37,12 @@ class PlayerHistoryRepositoryTest {
 
     @Autowired
     private RankingStatsService rankingStatsService;
+
+    @Autowired
+    private RatingService ratingService;
+
+    @Autowired
+    private PlayerRatingRepository playerRatingRepository;
 
     @Autowired
     private AthleteRepository athleteRepository;
@@ -112,6 +121,40 @@ class PlayerHistoryRepositoryTest {
     }
 
     @Test
+    void globalLeaderboardUsesFinalizedHistoryAndExcludesDeletedAccountsBeforeLimit() {
+        testMatch1.setRotativeGoalkeeper(true);
+        matchRepository.save(testMatch1);
+        testPlayer2.getAthlete().setDeletedAt(LocalDateTime.now());
+        athleteRepository.save(testPlayer2.getAthlete());
+        var pendingAthlete = athleteRepository.save(new Athlete("pending@example.com", "hash", "Pending"));
+        var pendingPlayer = playerProfileRepository.save(new PlayerProfile(pendingAthlete, "Pending"));
+        var pendingMatch = matchRepository.save(new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now(), pendingPlayer));
+        playerHistoryRepository.save(new PlayerHistory(pendingMatch, pendingPlayer, testTeam1,
+                testPosition, 0, 0, MatchResult.EMPATE, 5));
+
+        var pendingRating = new PlayerRating(pendingPlayer, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(99));
+        pendingRating.setMatchesPlayed(7);
+        var deletedRating = new PlayerRating(testPlayer2, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(98));
+        deletedRating.setMatchesPlayed(4);
+        var attack = new PlayerRating(testPlayer1, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(80));
+        var keeper = new PlayerRating(testPlayer1, RoleType.ARQUERO, PriorityLevel.SECUNDARIA, BigDecimal.valueOf(70));
+        playerRatingRepository.saveAll(List.of(pendingRating, deletedRating, attack, keeper));
+
+        var limited = ratingService.getLeaderboard(null, 1);
+        assertThat(limited).singleElement().satisfies(row -> {
+            assertThat(row.getPlayerProfileId()).isEqualTo(testPlayer1.getAtletaUuid());
+            assertThat(row.getScore()).isEqualByComparingTo(ratingService.calculateHybridOVRBatch(
+                    List.of(testPlayer1.getAtletaUuid())).get(testPlayer1.getAtletaUuid()));
+            assertThat(row.getMatchesPlayed()).isEqualTo(2);
+        });
+        assertThat(rankingStatsService.countFinalizedMatches(testPlayer1.getAtletaUuid())).isEqualTo(2);
+        assertThat(rankingStatsService.countFinalizedMatches(pendingPlayer.getAtletaUuid())).isZero();
+        assertThat(ratingService.getLeaderboard(null, 10)).hasSize(1);
+        assertThat(ratingService.getLeaderboard(RoleType.ATAQUE, 10)).hasSize(1);
+        assertThat(ratingService.getLeaderboard(RoleType.ARQUERO, 10)).isEmpty();
+    }
+
+    @Test
     void aggregatesGoalsForRequestedPlayersSeparatingTeamAndCareer() {
         testMatch1.setMvpUser(testPlayer1);
         matchRepository.saveAndFlush(testMatch1);
@@ -130,10 +173,18 @@ class PlayerHistoryRepositoryTest {
         assertThat(result.getFirst().getTotalAssists()).isEqualTo(7L);
         var careerGoals = playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), -1L);
         assertThat(careerGoals).hasSize(2);
+        assertThat(rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), testTeam2.getId(), null)
+                .get(testPlayer1.getAtletaUuid()).assists()).isEqualTo(4L);
         assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId()).getFirst().getGoals()).isEqualTo(2L);
         assertThat(playerHistoryRepository.summarizeRankingGoals(List.of(testPlayer1.getAtletaUuid()), testTeam2.getId()).getFirst().getMvps()).isZero();
         var careerStats = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), null, RoleType.ATAQUE).get(testPlayer1.getAtletaUuid());
         assertThat(careerStats.total()).isEqualTo(5L);
+        assertThat(careerStats.assists()).isEqualTo(7L);
+        assertThat(careerStats.roleAssists()).isEqualTo(3L);
+        assertThat(careerStats.matches()).isEqualTo(3L);
+        assertThat(careerStats.wins()).isEqualTo(2L);
+        assertThat(careerStats.losses()).isZero();
+        assertThat(careerStats.draws()).isEqualTo(1L);
         assertThat(careerStats.role()).isEqualTo(2L);
         assertThat(careerStats.mvpRole()).isEqualTo(1L);
         assertThat(careerStats.roleResults()).containsExactly("EMPATE", "VICTORIA");
@@ -141,6 +192,9 @@ class PlayerHistoryRepositoryTest {
         assertThat(careerStats.recentResults()).containsExactly("EMPATE", "VICTORIA", "VICTORIA");
         var teamStats = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId(), null).get(testPlayer1.getAtletaUuid());
         assertThat(teamStats.total()).isEqualTo(2L);
+        assertThat(teamStats.matches()).isEqualTo(2L);
+        assertThat(teamStats.wins()).isEqualTo(1L);
+        assertThat(teamStats.draws()).isEqualTo(1L);
         assertThat(teamStats.mvpTotal()).isEqualTo(1L);
         assertThat(teamStats.recentResults()).containsExactly("EMPATE", "VICTORIA");
         testMatch1.setMvpUser(testPlayer2);
@@ -162,6 +216,10 @@ class PlayerHistoryRepositoryTest {
         assertThat(filtered.getTeamGoals()).isZero();
         assertThat(filtered.getTotalGoals()).isEqualTo(3L);
         assertThat(filtered.getTeamMatches()).isEqualTo(1L);
+        var filteredStats = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), testTeam1.getId(), null).get(testPlayer1.getAtletaUuid());
+        assertThat(filteredStats.matches()).isEqualTo(1L);
+        assertThat(filteredStats.wins()).isZero();
+        assertThat(filteredStats.draws()).isEqualTo(1L);
         assertThat(playerHistoryRepository.findRecentRankingResults(List.of(testPlayer1.getAtletaUuid()))).hasSize(2);
 
         assertThat(playerHistoryRepository.summarizeGoals(List.of(java.util.UUID.randomUUID()), testTeam1.getId())).isEmpty();

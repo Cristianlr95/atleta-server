@@ -6,6 +6,7 @@ import com.atleta.demo.dto.request.JoinMatchRequest;
 import com.atleta.demo.entity.*;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchMode;
+import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
@@ -807,6 +808,50 @@ public class MatchControllerIntegrationTest {
                 .andExpect(jsonPath("$.player.atletaUuid").value(testPlayerUuid.toString()))
                 .andExpect(jsonPath("$.confirmedByLocal").value(true))
                 .andExpect(jsonPath("$.confirmedByVisitante").value(true));
+    }
+
+    @Test
+    void testConfirmEvent_RepeatedConfirmationsDoNotDuplicateScore() throws Exception {
+        PlayerProfile creator = playerProfileRepository.findById(testCreatorUuid).orElseThrow();
+        Team team = teamRepository.findById(testTeamId).orElseThrow();
+        Position position = positionRepository.findById(testPositionId).orElseThrow();
+        Match match = new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now().minusHours(2), creator);
+        match.setMatchType(MatchType.FRIENDLY);
+        match.setEstado(MatchStatus.INICIADO);
+        match.setStartedAt(LocalDateTime.now().minusHours(2));
+        entityManager.persist(match);
+        entityManager.persist(new MatchTeam(match, team, true));
+        MatchPlayer participant = new MatchPlayer(match, team, creator, position, PlayerRole.CAPITAN);
+        participant.setConfirmado(true);
+        entityManager.persist(participant);
+        MatchEvent goal = new MatchEvent(match, EventType.GOL, creator, team, creator);
+        entityManager.persist(goal);
+        entityManager.flush();
+        Long matchId = match.getId();
+        Long eventId = goal.getId();
+        entityManager.clear();
+
+        assertEventConfirmationScore(matchId, eventId, true, true, false, 0);
+        assertEventConfirmationScore(matchId, eventId, true, true, false, 0);
+        assertEventConfirmationScore(matchId, eventId, false, true, true, 1);
+        assertEventConfirmationScore(matchId, eventId, false, true, true, 1);
+        assertEventConfirmationScore(matchId, eventId, true, true, true, 1);
+    }
+
+    private void assertEventConfirmationScore(Long matchId, Long eventId, boolean local,
+                                              boolean confirmedLocal, boolean confirmedAway,
+                                              int expectedScore) throws Exception {
+        mockMvc.perform(put("/api/v1/matches/events/{eventId}/confirm", eventId)
+                        .with(jwtFor(testCreatorUuid))
+                        .param("confirmingPlayerUuid", testCreatorUuid.toString())
+                        .param("isLocalTeam", Boolean.toString(local)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.confirmedByLocal").value(confirmedLocal))
+                .andExpect(jsonPath("$.confirmedByVisitante").value(confirmedAway));
+        entityManager.flush();
+        assertThat(jdbc.queryForObject("select goles from match_teams where match_id=? and es_local=true",
+                Integer.class, matchId), is(expectedScore));
+        entityManager.clear();
     }
 
     private void addConfirmedPlayers(Long matchId, int amount) {

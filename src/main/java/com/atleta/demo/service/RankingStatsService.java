@@ -15,14 +15,44 @@ import java.util.UUID;
 public class RankingStatsService {
     private static final long ALL_TEAMS = -1L;
     public record Goals(long total, Long role, long mvpTotal, Long mvpRole,
-                        List<String> recentResults, List<String> roleResults) {
-        public Goals(long total, Long role) { this(total, role, 0L, null, List.of(), null); }
+                        List<String> recentResults, List<String> roleResults,
+                        long matches, long wins, long losses, long draws,
+                        long roleMatches, long roleWins, long roleLosses, long roleDraws,
+                        long assists, Long roleAssists) {
+        public Goals(long total, Long role, long mvpTotal, Long mvpRole,
+                     List<String> recentResults, List<String> roleResults,
+                     long matches, long wins, long losses, long draws,
+                     long roleMatches, long roleWins, long roleLosses, long roleDraws) {
+            this(total, role, mvpTotal, mvpRole, recentResults, roleResults, matches, wins, losses, draws,
+                    roleMatches, roleWins, roleLosses, roleDraws, 0L, null);
+        }
+        public Goals(long total, Long role, long mvpTotal, Long mvpRole,
+                     List<String> recentResults, List<String> roleResults,
+                     long matches, long wins, long losses, long draws) {
+            this(total, role, mvpTotal, mvpRole, recentResults, roleResults,
+                    matches, wins, losses, draws, 0L, 0L, 0L, 0L);
+        }
+        public Goals(long total, Long role) { this(total, role, 0L, null, List.of(), null, 0L, 0L, 0L, 0L); }
+        public Goals(long total, Long role, long mvpTotal, Long mvpRole,
+                     List<String> recentResults, List<String> roleResults) {
+            this(total, role, mvpTotal, mvpRole, recentResults, roleResults, 0L, 0L, 0L, 0L);
+        }
     }
     private static class Accumulator {
         long total;
         long roleGoals;
+        long assists;
+        long roleAssists;
         long mvpTotal;
         long mvpRole;
+        long matches;
+        long wins;
+        long losses;
+        long draws;
+        long roleMatches;
+        long roleWins;
+        long roleLosses;
+        long roleDraws;
         boolean hasRole;
         boolean unknownPosition;
         List<PlayerHistoryRepository.RankingResult> recent = new ArrayList<>();
@@ -33,6 +63,11 @@ public class RankingStatsService {
     public RankingStatsService(PlayerHistoryRepository history) { this.history = history; }
 
     @Transactional(readOnly = true)
+    public long countFinalizedMatches(UUID playerId) {
+        return history.countFinalizedMatches(playerId);
+    }
+
+    @Transactional(readOnly = true)
     public Map<UUID, Goals> calculate(List<UUID> playerIds, Long teamId, RoleType role) {
         if (playerIds.isEmpty()) return Map.of();
         Map<UUID, Accumulator> totals = new HashMap<>();
@@ -40,12 +75,22 @@ public class RankingStatsService {
             RoleType positionRole = RatingService.mapPositionToRole(group.getPositionName());
             Accumulator entry = totals.computeIfAbsent(group.getPlayerUuid(), ignored -> new Accumulator());
             entry.total += group.getGoals();
+            entry.assists += group.getAssists();
             entry.mvpTotal += group.getMvps();
+            entry.matches += group.getMatches();
+            entry.wins += group.getWins();
+            entry.losses += group.getLosses();
+            entry.draws += group.getDraws();
             if (positionRole == null) entry.unknownPosition = true;
             if (role != null && positionRole == role) {
                 entry.hasRole = true;
                 entry.roleGoals += group.getGoals();
+                entry.roleAssists += group.getAssists();
                 entry.mvpRole += group.getMvps();
+                entry.roleMatches += group.getMatches();
+                entry.roleWins += group.getWins();
+                entry.roleLosses += group.getLosses();
+                entry.roleDraws += group.getDraws();
             }
         }
         var recent = teamId == null ? history.findRecentRankingResults(playerIds)
@@ -60,7 +105,10 @@ public class RankingStatsService {
         totals.forEach((id, entry) -> result.put(id, new Goals(entry.total,
                 role != null && entry.hasRole && !entry.unknownPosition ? entry.roleGoals : null,
                 entry.mvpTotal, role != null && entry.hasRole && !entry.unknownPosition ? entry.mvpRole : null,
-                topFive(entry.recent), role != null && entry.hasRole && !entry.unknownPosition ? topFive(entry.recentRole) : null)));
+                topFive(entry.recent), role != null && entry.hasRole && !entry.unknownPosition ? topFive(entry.recentRole) : null,
+                entry.matches, entry.wins, entry.losses, entry.draws,
+                entry.roleMatches, entry.roleWins, entry.roleLosses, entry.roleDraws,
+                entry.assists, role != null && entry.hasRole && !entry.unknownPosition ? entry.roleAssists : null)));
         return result;
     }
 

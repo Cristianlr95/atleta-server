@@ -94,6 +94,35 @@ class RankingStatsServiceTest {
         assertEquals(List.of("VICTORIA", "DERROTA"), result.recentResults());
     }
 
+    @Test
+    void countsOnlyRecordedPositionsWithoutCountingRotativeRatingUpdates() {
+        var history = mock(PlayerHistoryRepository.class);
+        var id = UUID.randomUUID();
+        var forward = group(id, "Delantero", 2L);
+        var defence = group(id, "Defensa", 0L);
+        var unknown = group(id, "Sin clasificar", 0L);
+        when(forward.getMatches()).thenReturn(3L);
+        when(forward.getWins()).thenReturn(1L);
+        when(forward.getDraws()).thenReturn(1L);
+        when(forward.getLosses()).thenReturn(1L);
+        when(defence.getMatches()).thenReturn(2L);
+        when(defence.getWins()).thenReturn(2L);
+        when(unknown.getMatches()).thenReturn(1L);
+        when(unknown.getLosses()).thenReturn(1L);
+        when(history.summarizeRankingGoals(List.of(id), -1L)).thenReturn(List.of(forward, defence, unknown));
+        var service = new RankingStatsService(history);
+        var attack = service.calculate(List.of(id), null, RoleType.ATAQUE).get(id);
+        assertEquals(6L, attack.matches());
+        assertEquals(3L, attack.roleMatches());
+        assertEquals(1L, attack.roleWins());
+        assertEquals(1L, attack.roleLosses());
+        assertEquals(1L, attack.roleDraws());
+        assertNull(attack.role()); // unknown historical position must not be assigned to a role
+        var keeper = service.calculate(List.of(id), null, RoleType.ARQUERO).get(id);
+        assertEquals(0L, keeper.roleMatches());
+        assertEquals(6L, keeper.matches());
+    }
+
     private PlayerHistoryRepository.RankingGoals group(UUID id, String position, long goals) {
         var result = mock(PlayerHistoryRepository.RankingGoals.class);
         when(result.getPlayerUuid()).thenReturn(id);

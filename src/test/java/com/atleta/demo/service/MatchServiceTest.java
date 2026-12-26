@@ -9,6 +9,8 @@ import com.atleta.demo.dto.response.MatchPlayerResponse;
 import com.atleta.demo.entity.*;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchMode;
+import com.atleta.demo.enums.MatchType;
+import com.atleta.demo.enums.MatchTeamSide;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
@@ -452,6 +454,29 @@ class MatchServiceTest {
     }
 
     @Test
+    void cannotLockAnInternalMatchWithUnassignedConfirmedPlayers() {
+        sampleMatch.setMatchType(MatchType.INTERNAL);
+        sampleMatch.getMatchTeams().add(new MatchTeam(sampleMatch, sampleTeam, true));
+        var roster = new java.util.ArrayList<MatchPlayer>();
+        for (int i = 0; i < 10; i++) {
+            var player = new MatchPlayer();
+            player.setConfirmado(true);
+            player.setPlayer(i == 0 ? samplePlayer : new PlayerProfile());
+            player.setTeamSide(i < 5 ? MatchTeamSide.LOCAL : MatchTeamSide.VISITA);
+            roster.add(player);
+        }
+        roster.getLast().setTeamSide(null);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(roster);
+        var error = assertThrows(IllegalArgumentException.class, () ->
+                matchService.changeMatchStatus(1L, MatchStatus.INICIADO, samplePlayer.getAtletaUuid()));
+        assertTrue(error.getMessage().contains("asignar"));
+        assertNull(sampleMatch.getStartedAt());
+        assertEquals(MatchStatus.CREADO, sampleMatch.getEstado());
+        verify(matchRepository, never()).save(any());
+    }
+
+    @Test
     void changeMatchStatus_ValidTransition_ShouldChangeStatus() {
         // Arrange
         Long matchId = 1L;
@@ -468,7 +493,7 @@ class MatchServiceTest {
         when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(java.util.Collections.emptyList());
 
         // Act
-        MatchResponse response = matchService.changeMatchStatus(matchId, newStatus);
+        MatchResponse response = matchService.changeMatchStatus(matchId, newStatus, samplePlayer.getAtletaUuid());
 
         // Assert
         assertNotNull(response);
@@ -544,7 +569,7 @@ class MatchServiceTest {
         request.setEventType(EventType.GOL);
         request.setRegisteredByUuid(samplePlayer.getAtletaUuid());
 
-        when(matchRepository.findById(99L)).thenReturn(Optional.of(startedMatch));
+        when(matchRepository.findByIdForUpdate(99L)).thenReturn(Optional.of(startedMatch));
 
         // Act + Assert
         IllegalArgumentException exception = assertThrows(
@@ -573,6 +598,24 @@ class MatchServiceTest {
                 () -> matchService.changeMatchStatus(100L, MatchStatus.FINALIZADO, unauthorizedUuid)
         );
         assertEquals("Solo el creador o capitanes pueden registrar/confirmar/finalizar", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CREADO,INICIADO", "CREADO,INVALIDO", "INICIADO,INVALIDO"})
+    void changeMatchStatus_RejectsUnauthorizedActorBeforeMutation(MatchStatus initial, MatchStatus target) {
+        sampleMatch.setEstado(initial);
+        UUID outsider = UUID.randomUUID();
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findCaptainsByMatch(sampleMatch)).thenReturn(List.of());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> matchService.changeMatchStatus(1L, target, outsider));
+
+        assertEquals("Solo el creador o capitanes pueden registrar/confirmar/finalizar", error.getMessage());
+        assertEquals(initial, sampleMatch.getEstado());
+        verify(matchRepository, never()).save(any(Match.class));
+        verify(matchPlayerRepository, never()).findByMatch(sampleMatch);
+        verifyNoInteractions(ratingService);
     }
 
     @Test

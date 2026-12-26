@@ -42,6 +42,7 @@ public class SocialPlayerLookupResponse {
         this.athleteName = athleteName;
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public String getAthleteEmail() {
         return athleteEmail;
     }

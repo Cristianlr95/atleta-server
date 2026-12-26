@@ -8,6 +8,7 @@ import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchTeamSide;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchEventRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
@@ -22,8 +23,10 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -86,6 +89,82 @@ class MatchFinalScoreServiceTest {
         assertEquals(1, localMatchTeam.getGoles());
         assertEquals(1, awayMatchTeam.getGoles());
         verify(matchTeamRepository).saveAll(anyList());
+    }
+
+    @Test
+    void rejectsConfirmedGoalWithoutResolvableSideBeforePersistingScore() {
+        Match match = new Match();
+        match.setId(43L);
+        match.setFinalScoreLocal(2);
+        match.setFinalScoreAway(1);
+        PlayerProfile scorer = player();
+        Team unrelated = team(99L);
+        MatchEvent event = goal(match, unrelated, scorer, true);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(event));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer)).thenReturn(Optional.empty());
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, team(1L), true)));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, team(2L), false)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.applyFinalScoreSnapshot(match));
+        assertEquals(2, match.getFinalScoreLocal());
+        assertEquals(1, match.getFinalScoreAway());
+        verify(matchTeamRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void rejectsInternalGoalWithoutExplicitSideEvenWhenClubIsKnown() {
+        Match match = new Match();
+        match.setId(44L);
+        match.setMatchType(MatchType.INTERNAL);
+        Team club = team(1L);
+        PlayerProfile scorer = player();
+        MatchPlayer participant = matchPlayer(match, club, scorer, null);
+        MatchEvent event = goal(match, club, scorer, true);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(event));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer)).thenReturn(Optional.of(participant));
+
+        assertThrows(IllegalArgumentException.class, () -> service.applyFinalScoreSnapshot(match));
+        verify(matchTeamRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void internalGoalWithExplicitAwaySideCountsForAway() {
+        Match match = new Match();
+        match.setId(45L);
+        match.setMatchType(MatchType.INTERNAL);
+        Team club = team(1L);
+        PlayerProfile scorer = player();
+        MatchEvent event = goal(match, club, scorer, true);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(event));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer))
+                .thenReturn(Optional.of(matchPlayer(match, club, scorer, MatchTeamSide.VISITA)));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(new MatchTeam(match, club, true)));
+
+        service.applyFinalScoreSnapshot(match);
+
+        assertEquals(0, match.getFinalScoreLocal());
+        assertEquals(1, match.getFinalScoreAway());
+    }
+
+    @Test
+    void friendlyLegacyGoalResolvesAwayFromEventTeam() {
+        Match match = new Match();
+        match.setId(46L);
+        Team home = team(1L);
+        Team away = team(2L);
+        PlayerProfile scorer = player();
+        MatchTeam local = new MatchTeam(match, home, true);
+        MatchTeam visiting = new MatchTeam(match, away, false);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, away, scorer, true)));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer)).thenReturn(Optional.empty());
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(local));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(visiting));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(local, visiting));
+
+        service.applyFinalScoreSnapshot(match);
+
+        assertEquals(0, match.getFinalScoreLocal());
+        assertEquals(1, match.getFinalScoreAway());
     }
 
     private MatchEvent goal(Match match, Team team, PlayerProfile player, boolean confirmed) {

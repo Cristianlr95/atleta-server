@@ -7,6 +7,8 @@ import com.atleta.demo.entity.MatchPlayer;
 import com.atleta.demo.entity.PlayerHistory;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.PlayerPosition;
+import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchValidationStatus;
 import com.atleta.demo.repository.MatchMvpVoteRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchRepository;
@@ -177,8 +179,11 @@ public class MatchMvpService {
     }
 
     private void ensureFinalized(Match match) {
-        if (match.getFinalizedAt() == null) {
+        if (match.getFinalizedAt() == null || match.getEstado() != MatchStatus.FINALIZADO) {
             throw new IllegalArgumentException("La votacion MVP solo esta disponible para partidos finalizados");
+        }
+        if (match.getValidationStatus() != MatchValidationStatus.VALID) {
+            throw new IllegalArgumentException("La votacion MVP requiere un partido valido");
         }
     }
 

@@ -83,9 +83,19 @@ public class SocialService {
     }
 
     public SocialRequestResponse createFriendRequest(CreateFriendRequest request) {
-        PlayerProfile requester = getPlayer(request.getRequesterUuid());
-        PlayerProfile target = getPlayer(request.getTargetUuid());
-        validateDistinctUsers(requester.getAtletaUuid(), target.getAtletaUuid());
+        UUID requesterUuid = request.getRequesterUuid();
+        UUID targetUuid = request.getTargetUuid();
+        validateDistinctUsers(requesterUuid, targetUuid);
+        // All friendship creations acquire the same two profile locks in the same order.
+        boolean requesterFirst = requesterUuid.compareTo(targetUuid) < 0;
+        UUID firstUuid = requesterFirst ? requesterUuid : targetUuid;
+        UUID secondUuid = requesterFirst ? targetUuid : requesterUuid;
+        PlayerProfile first = playerProfileRepository.findFriendshipParticipantForUpdate(firstUuid)
+                .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + firstUuid));
+        PlayerProfile second = playerProfileRepository.findFriendshipParticipantForUpdate(secondUuid)
+                .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + secondUuid));
+        PlayerProfile requester = requesterFirst ? first : second;
+        PlayerProfile target = requesterFirst ? second : first;
 
         if (friendshipRepository.existsPairWithStatus(requester, target, RequestStatus.ACEPTADA)) {
             throw new IllegalArgumentException("Ya son amigos");
@@ -108,7 +118,7 @@ public class SocialService {
     }
 
     public SocialRequestResponse respondFriendRequest(Long requestId, RespondRequestDecision decision) {
-        Friendship friendship = friendshipRepository.findById(requestId)
+        Friendship friendship = friendshipRepository.findFriendshipForUpdate(requestId)
                 .orElseThrow(() -> new IllegalArgumentException("Solicitud de amistad no encontrada"));
         if (!friendship.getTarget().getAtletaUuid().equals(decision.getActorUuid())) {
             throw new AccessDeniedException("Solo el receptor puede responder la solicitud");
@@ -645,7 +655,7 @@ public class SocialService {
                         player.getAtletaUuid(),
                         player.getAlias(),
                         player.getAthlete() != null ? player.getAthlete().getNombre() : null,
-                        player.getAthlete() != null ? player.getAthlete().getEmail() : null
+                        null // Never disclose another player's email through social lookup.
                 ))
                 .toList();
     }

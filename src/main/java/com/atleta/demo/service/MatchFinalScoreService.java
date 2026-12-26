@@ -7,6 +7,7 @@ import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchTeamSide;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchEventRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
@@ -45,8 +46,10 @@ public class MatchFinalScoreService {
             MatchTeamSide eventSide = resolveEventTeamSide(match, event);
             if (eventSide == MatchTeamSide.VISITA) {
                 awayGoals += 1;
-            } else {
+            } else if (eventSide == MatchTeamSide.LOCAL) {
                 localGoals += 1;
+            } else {
+                throw new IllegalArgumentException("No se puede cerrar el partido: gol confirmado sin lado identificable");
             }
         }
 
@@ -82,13 +85,17 @@ public class MatchFinalScoreService {
 
     private MatchTeamSide resolveEventTeamSide(Match match, MatchEvent event) {
         if (event == null || event.getPlayer() == null) {
-            return MatchTeamSide.LOCAL;
+            return null;
         }
 
         MatchPlayer matchPlayer = matchPlayerRepository.findByMatchAndPlayer(match, event.getPlayer()).orElse(null);
         if (matchPlayer != null) {
             if (matchPlayer.getTeamSide() != null) {
                 return matchPlayer.getTeamSide();
+            }
+            // An internal match may use one club for both sides.
+            if (match.getMatchType() == MatchType.INTERNAL) {
+                return null;
             }
             if (matchPlayer.getTeam() != null) {
                 MatchTeamSide side = resolveTeamSide(match, matchPlayer.getTeam());
@@ -98,6 +105,10 @@ public class MatchFinalScoreService {
             }
         }
 
+        if (match.getMatchType() == MatchType.INTERNAL) {
+            return null;
+        }
+
         if (event.getTeam() != null) {
             MatchTeamSide side = resolveTeamSide(match, event.getTeam());
             if (side != null) {
@@ -105,7 +116,7 @@ public class MatchFinalScoreService {
             }
         }
 
-        return MatchTeamSide.LOCAL;
+        return null;
     }
 
     private MatchTeamSide resolveTeamSide(Match match, Team team) {

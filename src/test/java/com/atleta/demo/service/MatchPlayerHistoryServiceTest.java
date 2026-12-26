@@ -12,6 +12,7 @@ import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchResult;
 import com.atleta.demo.enums.MatchTeamSide;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.MatchEventRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
@@ -30,10 +31,13 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class MatchPlayerHistoryServiceTest {
@@ -146,6 +150,114 @@ class MatchPlayerHistoryServiceTest {
         when(playerHistoryRepository.findByMatch(match)).thenReturn(List.of(history));
 
         assertEquals(true, service.hasHistoryRows(match));
+    }
+
+    @Test
+    void rejectsUnknownSideBeforeAnyHistoryOrXpWrite() {
+        Match match = new Match();
+        match.setId(44L);
+        match.setFinalScoreLocal(2);
+        match.setFinalScoreAway(1);
+        Team home = team(1L);
+        Team unknown = team(99L);
+        Position position = position("Delantero");
+        MatchPlayer valid = new MatchPlayer(match, home, player(), position, PlayerRole.JUGADOR);
+        valid.setConfirmado(true);
+        valid.setTeamSide(MatchTeamSide.LOCAL);
+        MatchPlayer unresolved = new MatchPlayer(match, unknown, player(), position, PlayerRole.JUGADOR);
+        unresolved.setConfirmado(true);
+        unresolved.setTeamSide(null);
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(valid, unresolved));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+        when(matchTeamRepository.findLocalTeamByMatch(match))
+                .thenReturn(Optional.of(new MatchTeam(match, home, true)));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> service.persistForFinalization(match));
+        verify(playerHistoryRepository, never()).save(any());
+        verifyNoInteractions(playerPositionRepository);
+    }
+
+    @Test
+    void rejectsInternalPlayerWithoutExplicitSide() {
+        Match match = new Match();
+        match.setId(45L);
+        match.setMatchType(MatchType.INTERNAL);
+        match.setFinalScoreLocal(1);
+        match.setFinalScoreAway(2);
+        Team club = team(1L);
+        MatchPlayer unresolved = new MatchPlayer(match, club, player(), position("Delantero"), PlayerRole.JUGADOR);
+        unresolved.setConfirmado(true);
+        unresolved.setTeamSide(null);
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(unresolved));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+
+        assertThrows(IllegalArgumentException.class, () -> service.persistForFinalization(match));
+        verify(playerHistoryRepository, never()).save(any());
+        verifyNoInteractions(playerPositionRepository, matchTeamRepository);
+    }
+
+    @Test
+    void internalPlayersInSameClubReceiveDifferentResultsAndXpByExplicitSide() {
+        Match match = new Match();
+        match.setId(46L);
+        match.setMatchType(MatchType.INTERNAL);
+        match.setFinalScoreLocal(1);
+        match.setFinalScoreAway(2);
+        Team club = team(1L);
+        Position position = position("Delantero");
+        PlayerProfile homePlayer = player();
+        PlayerProfile awayPlayer = player();
+        MatchPlayer home = new MatchPlayer(match, club, homePlayer, position, PlayerRole.JUGADOR);
+        home.setConfirmado(true);
+        home.setTeamSide(MatchTeamSide.LOCAL);
+        MatchPlayer away = new MatchPlayer(match, club, awayPlayer, position, PlayerRole.JUGADOR);
+        away.setConfirmado(true);
+        away.setTeamSide(MatchTeamSide.VISITA);
+        PlayerPosition homePosition = new PlayerPosition(homePlayer, position, 1);
+        PlayerPosition awayPosition = new PlayerPosition(awayPlayer, position, 1);
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(home, away));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+        when(playerPositionRepository.findByPlayerAndPosition(homePlayer, position)).thenReturn(Optional.of(homePosition));
+        when(playerPositionRepository.findByPlayerAndPosition(awayPlayer, position)).thenReturn(Optional.of(awayPosition));
+
+        service.persistForFinalization(match);
+
+        ArgumentCaptor<PlayerHistory> history = ArgumentCaptor.forClass(PlayerHistory.class);
+        verify(playerHistoryRepository, times(2)).save(history.capture());
+        assertEquals(MatchResult.DERROTA, history.getAllValues().get(0).getResultado());
+        assertEquals(MatchResult.VICTORIA, history.getAllValues().get(1).getResultado());
+        assertEquals(7, history.getAllValues().get(0).getXpGanada());
+        assertEquals(10, history.getAllValues().get(1).getXpGanada());
+        assertEquals(7, homePosition.getXp());
+        assertEquals(10, awayPosition.getXp());
+        verifyNoInteractions(matchTeamRepository);
+    }
+
+    @Test
+    void resolvesLegacyFriendlyVisitorFromTeam() {
+        Match match = new Match();
+        match.setId(47L);
+        match.setFinalScoreLocal(2);
+        match.setFinalScoreAway(1);
+        Team home = team(1L);
+        Team away = team(2L);
+        Position position = position("Delantero");
+        PlayerProfile participant = player();
+        MatchPlayer visitor = new MatchPlayer(match, away, participant, position, PlayerRole.JUGADOR);
+        visitor.setConfirmado(true);
+        visitor.setTeamSide(null);
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(visitor));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, home, true)));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, away, false)));
+
+        service.persistForFinalization(match);
+
+        ArgumentCaptor<PlayerHistory> history = ArgumentCaptor.forClass(PlayerHistory.class);
+        verify(playerHistoryRepository).save(history.capture());
+        assertEquals(MatchResult.DERROTA, history.getValue().getResultado());
+        assertEquals(7, history.getValue().getXpGanada());
     }
 
     private PlayerProfile player() {
