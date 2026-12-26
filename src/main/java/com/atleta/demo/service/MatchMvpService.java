@@ -7,6 +7,8 @@ import com.atleta.demo.entity.MatchPlayer;
 import com.atleta.demo.entity.PlayerHistory;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.PlayerPosition;
+import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchValidationStatus;
 import com.atleta.demo.repository.MatchMvpVoteRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchRepository;
@@ -141,6 +143,7 @@ public class MatchMvpService {
             candidates.add(candidate);
         }
         response.setCandidates(candidates);
+        response.setTotalRecordedVotes(votes.stream().map(vote -> vote.getVoter().getAtletaUuid()).distinct().count());
 
         Map<UUID, Long> tally = new HashMap<>();
         for (MatchMvpVote vote : votes) {
@@ -161,7 +164,8 @@ public class MatchMvpService {
             tallyItems.add(item);
         }
         tallyItems.sort(Comparator.comparingLong(MatchMvpResponse.MvpTallyItemResponse::getVotes).reversed());
-        response.setTally(tallyItems);
+        // Do not reveal the live ranking (including through direct API calls).
+        response.setTally(response.isOpen() ? List.of() : tallyItems);
 
         if (match.getMvpUser() != null) {
             response.setWinnerUserId(match.getMvpUser().getAtletaUuid());
@@ -177,8 +181,11 @@ public class MatchMvpService {
     }
 
     private void ensureFinalized(Match match) {
-        if (match.getFinalizedAt() == null) {
+        if (match.getFinalizedAt() == null || match.getEstado() != MatchStatus.FINALIZADO) {
             throw new IllegalArgumentException("La votacion MVP solo esta disponible para partidos finalizados");
+        }
+        if (match.getValidationStatus() != MatchValidationStatus.VALID) {
+            throw new IllegalArgumentException("La votacion MVP requiere un partido valido");
         }
     }
 

@@ -74,7 +74,11 @@ public interface PlayerRatingRepository extends JpaRepository<PlayerRating, Long
      * @param roleType Tipo de rol
      * @return Lista de calificaciones para el rol especificado
      */
-    @Query("SELECT pr FROM PlayerRating pr WHERE pr.roleType = :roleType ORDER BY pr.currentRating DESC")
+    @Query("""
+            SELECT pr FROM PlayerRating pr JOIN FETCH pr.playerProfile p
+            WHERE pr.roleType = :roleType AND p.athlete.deletedAt IS NULL
+            ORDER BY pr.currentRating DESC
+            """)
     List<PlayerRating> findByRoleType(@Param("roleType") RoleType roleType);
 
     /**
@@ -204,10 +208,11 @@ public interface PlayerRatingRepository extends JpaRepository<PlayerRating, Long
     @Query("SELECT pr FROM PlayerRating pr WHERE pr.playerProfile.atletaUuid = :playerProfileId ORDER BY pr.currentRating DESC")
     Optional<PlayerRating> findHighestRatingByPlayerProfileId(@Param("playerProfileId") UUID playerProfileId);
 
-    /**
-     * Busca calificaciones de jugadores activos (con al menos un partido jugado)
-     * @return Lista de calificaciones de jugadores activos
-     */
-    @Query("SELECT pr FROM PlayerRating pr WHERE pr.matchesPlayed > 0 ORDER BY pr.currentRating DESC")
-    List<PlayerRating> findActivePlayerRatings();
+    @Query("""
+            SELECT pr FROM PlayerRating pr JOIN FETCH pr.playerProfile p
+            WHERE p.athlete.deletedAt IS NULL AND EXISTS (
+                SELECT 1 FROM PlayerHistory ph WHERE ph.player = p AND ph.match.estado = 'FINALIZADO'
+            )
+            """)
+    List<PlayerRating> findRatingsForGlobalLeaderboard();
 }

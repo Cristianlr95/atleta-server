@@ -1,9 +1,11 @@
 package com.atleta.demo.service;
 
 import com.atleta.demo.dto.request.CreateTeamRequest;
+import com.atleta.demo.dto.request.UpdateTeamRequest;
 import com.atleta.demo.dto.response.TeamActiveMemberResponse;
 import com.atleta.demo.dto.response.TeamResponse;
 import com.atleta.demo.entity.*;
+import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.access.AccessDeniedException;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,12 +61,77 @@ class TeamServiceTest {
     @Mock
     private PlayerHistoryRepository playerHistoryRepository;
 
+    @Mock
+    private AthleteRepository athleteRepository;
+
     private TeamService teamService;
 
     private CreateTeamRequest validCreateRequest;
     private PlayerProfile samplePlayer;
     private Team sampleTeam;
     private TeamStats sampleStats;
+
+    @Test
+    void updatesTheTeamNameAfterLockingAndCheckingTheCaptain() {
+        sampleTeam.setCreador(new PlayerProfile());
+        when(teamRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(sampleTeam));
+        when(teamMemberRepository.findCaptainsByTeam(sampleTeam))
+                .thenReturn(List.of(new TeamMember(sampleTeam, samplePlayer, PlayerRole.CAPITAN)));
+
+        TeamResponse updated = teamService.updateTeam(1L, samplePlayer.getAtletaUuid(), new UpdateTeamRequest("Nuevo FC"));
+
+        assertEquals("Nuevo FC", updated.getNombre());
+        assertEquals("http://example.com/logo.png", updated.getLogoUrl());
+        assertEquals(2024, updated.getAnioFundacion());
+        var calls = inOrder(teamRepository, teamMemberRepository);
+        calls.verify(teamRepository).findByIdForUpdate(1L);
+        calls.verify(teamMemberRepository).findCaptainsByTeam(sampleTeam);
+        calls.verify(teamRepository).flush();
+        verifyNoInteractions(teamInviteRepository, matchInviteRepository, teamStatsRepository);
+    }
+
+    @Test
+    void deniesEditingBeforeCheckingNameAvailabilityForAFormerFounder() {
+        when(teamRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(sampleTeam));
+        when(teamMemberRepository.findCaptainsByTeam(sampleTeam)).thenReturn(List.of());
+
+        assertThrows(AccessDeniedException.class,
+                () -> teamService.updateTeam(1L, samplePlayer.getAtletaUuid(), new UpdateTeamRequest("Nuevo FC")));
+
+        assertEquals("Test Team", sampleTeam.getNombre());
+        verify(teamRepository, never()).existsByNombre(anyString());
+        verify(teamRepository, never()).flush();
+    }
+
+    @Test
+    void archivesAfterLockingTheTeamAndCheckingItsCaptain() {
+        sampleTeam.setCreador(new PlayerProfile());
+        when(teamRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(sampleTeam));
+        when(teamMemberRepository.findCaptainsByTeam(sampleTeam))
+                .thenReturn(List.of(new TeamMember(sampleTeam, samplePlayer, PlayerRole.CAPITAN)));
+
+        teamService.deleteTeam(1L, samplePlayer.getAtletaUuid());
+
+        var calls = inOrder(teamRepository, teamMemberRepository, teamInviteRepository, matchInviteRepository);
+        calls.verify(teamRepository).findByIdForUpdate(1L);
+        calls.verify(teamMemberRepository).findCaptainsByTeam(sampleTeam);
+        calls.verify(teamInviteRepository).deleteByTeam(sampleTeam);
+        calls.verify(matchInviteRepository).deleteByTeam(sampleTeam);
+        calls.verify(teamRepository).save(sampleTeam);
+        assertTrue(sampleTeam.getArchived());
+    }
+
+    @Test
+    void deniesAFounderWithoutCaptaincyBeforeWritingAnything() {
+        when(teamRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(sampleTeam));
+        when(teamMemberRepository.findCaptainsByTeam(sampleTeam)).thenReturn(List.of());
+
+        assertThrows(SecurityException.class, () -> teamService.deleteTeam(1L, samplePlayer.getAtletaUuid()));
+
+        verifyNoInteractions(teamInviteRepository, matchInviteRepository);
+        verify(teamRepository, never()).save(any());
+        assertFalse(sampleTeam.getArchived());
+    }
 
     @BeforeEach
     void setUp() {
@@ -76,7 +144,8 @@ class TeamServiceTest {
                 teamInviteRepository,
                 matchInviteRepository,
                 ratingService,
-                playerHistoryRepository
+                playerHistoryRepository,
+                athleteRepository
         );
 
         UUID playerId = UUID.randomUUID();
@@ -158,6 +227,7 @@ class TeamServiceTest {
         // Arrange
         when(teamRepository.existsByNombre(validCreateRequest.getNombre())).thenReturn(false);
         when(playerProfileRepository.findById(validCreateRequest.getCreadorUuid())).thenReturn(Optional.of(samplePlayer));
+        when(athleteRepository.findByIdForUpdate(validCreateRequest.getCreadorUuid())).thenReturn(Optional.of(new Athlete()));
         when(teamRepository.saveAndFlush(any(Team.class))).thenReturn(sampleTeam);
         when(teamStatsRepository.save(any(TeamStats.class))).thenReturn(sampleStats);
         when(teamMemberRepository.save(any(TeamMember.class))).thenReturn(new TeamMember());
@@ -199,6 +269,7 @@ class TeamServiceTest {
     void createTeam_CreatorNotFound_ShouldThrowException() {
         // Arrange
         when(teamRepository.existsByNombre(validCreateRequest.getNombre())).thenReturn(false);
+        when(athleteRepository.findByIdForUpdate(validCreateRequest.getCreadorUuid())).thenReturn(Optional.of(new Athlete()));
         when(playerProfileRepository.findById(validCreateRequest.getCreadorUuid())).thenReturn(Optional.empty());
 
         // Act & Assert

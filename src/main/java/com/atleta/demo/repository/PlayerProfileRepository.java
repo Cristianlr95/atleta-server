@@ -19,6 +19,10 @@ import java.util.UUID;
 @Repository
 public interface PlayerProfileRepository extends JpaRepository<PlayerProfile, UUID> {
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PlayerProfile p WHERE p.atletaUuid = :uuid")
+    Optional<PlayerProfile> findFriendshipParticipantForUpdate(@Param("uuid") UUID uuid);
+
     /**
      * Busca un perfil de jugador por su alias
      * @param alias Alias del jugador

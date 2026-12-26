@@ -11,6 +11,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -20,6 +21,9 @@ import java.util.UUID;
  */
 @Repository
 public interface MatchEventRepository extends JpaRepository<MatchEvent, Long> {
+
+    @Query("SELECT me.match.id FROM MatchEvent me WHERE me.id = :eventId")
+    Optional<Long> findMatchIdByEventId(@Param("eventId") Long eventId);
 
     /**
      * Busca todos los eventos de un partido específico

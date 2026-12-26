@@ -4,7 +4,6 @@ import com.atleta.demo.dto.request.CreatePlayerProfileRequest;
 import com.atleta.demo.dto.request.CreateMatchEventRequest;
 import com.atleta.demo.dto.request.CreateMatchInviteRequest;
 import com.atleta.demo.dto.request.CreateMatchInvitesBatchRequest;
-import com.atleta.demo.dto.request.UpdateTrustScoreRequest;
 import com.atleta.demo.dto.request.UpdatePlayerProfileRequest;
 import com.atleta.demo.dto.response.AthleteResponse;
 import com.atleta.demo.dto.response.AuthResponse;
@@ -23,7 +22,8 @@ import com.atleta.demo.dto.response.TeamLeaderboardEntryResponse;
 import com.atleta.demo.dto.response.TeamExternalRecordResponse;
 import com.atleta.demo.dto.response.TeamResponse;
 import com.atleta.demo.dto.response.TrustLogResponse;
-import com.atleta.demo.config.TestConfig;
+import com.atleta.demo.config.SecurityConfig;
+import com.atleta.demo.security.ActiveSessionTokenValidator;
 import com.atleta.demo.entity.Athlete;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.PlayerProfile;
@@ -99,7 +99,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         PlayerProfileController.class
 })
 @AutoConfigureMockMvc
-@Import(TestConfig.class)
+@Import(SecurityConfig.class)
 class ApiContractSmokeTest {
 
     private static final UUID USER_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
@@ -125,6 +125,9 @@ class ApiContractSmokeTest {
 
     @MockBean
     private JwtDecoder jwtDecoder;
+
+    @MockBean
+    private ActiveSessionTokenValidator activeSessionTokenValidator;
 
     @MockBean
     private TeamService teamService;
@@ -268,7 +271,6 @@ class ApiContractSmokeTest {
         when(playerProfileService.findByAtletaUuid(USER_ID)).thenReturn(Optional.of(profile));
         when(playerProfileService.updateProfile(eq(USER_ID), any(UpdatePlayerProfileRequest.class))).thenReturn(profile);
         when(playerProfileService.getPlayerPositions(USER_ID)).thenReturn(List.of(position));
-        when(playerProfileService.updateTrustScore(any())).thenReturn(profile);
         when(playerProfileService.getTrustScoreHistory(USER_ID)).thenReturn(List.of(trustLog));
 
         mockMvc.perform(post("/api/v1/player-profiles")
@@ -316,17 +318,8 @@ class ApiContractSmokeTest {
                                 "motivo", "Good behavior",
                                 "matchId", 42
                         ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.atletaUuid").value(USER_ID.toString()))
-                .andExpect(jsonPath("$.trustScore").value(100));
-
-        ArgumentCaptor<UpdateTrustScoreRequest> trustScoreCaptor =
-                ArgumentCaptor.forClass(UpdateTrustScoreRequest.class);
-        verify(playerProfileService).updateTrustScore(trustScoreCaptor.capture());
-        assertEquals(USER_ID, trustScoreCaptor.getValue().getPlayerUuid());
-        assertEquals(10, trustScoreCaptor.getValue().getCambio());
-        assertEquals("Good behavior", trustScoreCaptor.getValue().getMotivo());
-        assertEquals(42L, trustScoreCaptor.getValue().getMatchId());
+                .andExpect(status().isForbidden());
+        verify(playerProfileService, never()).updateTrustScore(any());
 
         mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/trust-history", USER_ID)
                         .with(jwtFor(USER_ID)))
@@ -408,7 +401,8 @@ class ApiContractSmokeTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].nombre").value("Atleta FC"));
 
-        mockMvc.perform(get("/api/v1/teams/{teamId}/members/active", 77L))
+        mockMvc.perform(get("/api/v1/teams/{teamId}/members/active", 77L)
+                        .with(jwtFor(USER_ID)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].playerUuid").value(USER_ID.toString()))
                 .andExpect(jsonPath("$[0].primaryPositionName").value("Delantero"))
@@ -428,7 +422,7 @@ class ApiContractSmokeTest {
     @Test
     void teamLeaderboardUsesAuthenticatedViewerAndStableContract() throws Exception {
         when(teamLeaderboardService.getLeaderboard(77L, USER_ID)).thenReturn(List.of(
-                new TeamLeaderboardEntryResponse(1, USER_ID, "Demo10", BigDecimal.valueOf(82.5), 9, true, 2L, 1L, List.of("VICTORIA", "EMPATE")),
+                new TeamLeaderboardEntryResponse(1, USER_ID, "Demo10", BigDecimal.valueOf(82.5), 9, true, 2L, 3L, 1L, List.of("VICTORIA", "EMPATE")),
                 new TeamLeaderboardEntryResponse(2, OTHER_USER_ID, "Rival9", null, 0, false)
         ));
 
@@ -437,6 +431,7 @@ class ApiContractSmokeTest {
                 .andExpect(jsonPath("$[0].playerProfileId").value(USER_ID.toString()))
                 .andExpect(jsonPath("$[0].score").value(82.5))
                 .andExpect(jsonPath("$[0].goalsScored").value(2))
+                .andExpect(jsonPath("$[0].assistsMade").value(3))
                 .andExpect(jsonPath("$[0].mvpCount").value(1))
                 .andExpect(jsonPath("$[0].recentResults[1]").value("EMPATE"))
                 .andExpect(jsonPath("$[1].rated").value(false))
@@ -505,7 +500,8 @@ class ApiContractSmokeTest {
                 .andExpect(jsonPath("$.modalidad").value("CINCO_VS_CINCO"))
                 .andExpect(jsonPath("$.categoriaGenero").value("MIXTO"));
 
-        mockMvc.perform(get("/api/v1/matches/{matchId}", 42L))
+        mockMvc.perform(get("/api/v1/matches/{matchId}", 42L)
+                        .with(jwtFor(USER_ID)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(42));
 
@@ -823,6 +819,7 @@ class ApiContractSmokeTest {
                 .andExpect(jsonPath("$.hybridOVR").value(72));
 
         mockMvc.perform(get("/api/v1/ratings/leaderboard")
+                        .with(jwtFor(USER_ID))
                         .param("roleType", "ATAQUE"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].playerProfileId").value(USER_ID.toString()))
@@ -857,8 +854,7 @@ class ApiContractSmokeTest {
                                         "matchResult", "GANADO"
                                 ))
                         ))))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden());
 
         verify(ratingService, never()).initializeBaseRatings(OTHER_USER_ID);
         verify(ratingService, never()).updatePlayerRatings(eq(42L), any());
@@ -869,14 +865,14 @@ class ApiContractSmokeTest {
     }
 
     @Test
-    void rotativeGoalkeeperUpdateProcessesAuthenticatedRequestsOutsideBeta() throws Exception {
+    void rotativeGoalkeeperManualWriteIsForbidden() throws Exception {
         mockMvc.perform(post("/api/v1/ratings/update-rotative-goalkeeper")
                         .with(jwtFor(USER_ID))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"matchId\":42,\"matchResult\":\"GANADO\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isForbidden());
 
-        verify(ratingService).updateRotativeGoalkeeperRatings(42L, com.atleta.demo.enums.MatchResultType.GANADO);
+        verify(ratingService, never()).updateRotativeGoalkeeperRatings(any(), any());
     }
 
     private SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtFor(UUID subject) {

@@ -13,7 +13,11 @@ import java.util.Optional;
 
 @Repository
 public interface FriendshipRepository extends JpaRepository<Friendship, Long> {
-    Optional<Friendship> findByRequesterAndTarget(PlayerProfile requester, PlayerProfile target);
+    Optional<Friendship> findTopByRequesterAndTargetOrderByCreatedAtDescIdDesc(PlayerProfile requester, PlayerProfile target);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM Friendship f WHERE f.id = :id")
+    Optional<Friendship> findFriendshipForUpdate(@Param("id") Long id);
 
     @Query("""
         SELECT f FROM Friendship f

@@ -5,15 +5,11 @@ import com.atleta.demo.dto.response.TeamExternalRecordResponse;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.PlayerProfile;
-import com.atleta.demo.entity.PlayerRating;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.TeamMember;
-import com.atleta.demo.enums.PriorityLevel;
-import com.atleta.demo.enums.RoleType;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchTeamRepository;
-import com.atleta.demo.repository.PlayerRatingRepository;
 import com.atleta.demo.repository.TeamMemberRepository;
 import com.atleta.demo.repository.TeamRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +21,7 @@ import org.springframework.security.access.AccessDeniedException;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -38,7 +35,7 @@ import static org.mockito.Mockito.when;
 class TeamLeaderboardServiceTest {
     @Mock private TeamRepository teamRepository;
     @Mock private TeamMemberRepository teamMemberRepository;
-    @Mock private PlayerRatingRepository playerRatingRepository;
+    @Mock private RatingService ratingService;
     @Mock private MatchTeamRepository matchTeamRepository;
     @Mock private RankingStatsService rankingGoalsService;
 
@@ -50,7 +47,7 @@ class TeamLeaderboardServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new TeamLeaderboardService(teamRepository, teamMemberRepository, playerRatingRepository, matchTeamRepository, rankingGoalsService);
+        service = new TeamLeaderboardService(teamRepository, teamMemberRepository, ratingService, matchTeamRepository, rankingGoalsService);
         alpha = player("11111111-1111-1111-1111-111111111111", "Alpha");
         beta = player("22222222-2222-2222-2222-222222222222", "Beta");
         unrated = player("33333333-3333-3333-3333-333333333333", "Sin rating");
@@ -63,23 +60,26 @@ class TeamLeaderboardServiceTest {
     void ranksTiesStablyAndKeepsUnratedMembersWithoutInventingOvr() {
         List<TeamMember> members = List.of(member(alpha), member(beta), member(unrated));
         when(teamMemberRepository.findActiveByTeam(team)).thenReturn(members);
-        when(playerRatingRepository.findByPlayerProfileIds(List.of(
+        when(ratingService.calculateHybridOVRBatch(List.of(
                 alpha.getAtletaUuid(), beta.getAtletaUuid(), unrated.getAtletaUuid())))
-                .thenReturn(List.of(rating(alpha, 80, 4), rating(beta, 80, 3)));
+                .thenReturn(Map.of(alpha.getAtletaUuid(), new BigDecimal("80.37"),
+                        beta.getAtletaUuid(), new BigDecimal("80.37")));
         when(rankingGoalsService.calculate(List.of(alpha.getAtletaUuid(), beta.getAtletaUuid(), unrated.getAtletaUuid()), 77L, null))
-                .thenReturn(java.util.Map.of(alpha.getAtletaUuid(), new RankingStatsService.Goals(0L, null)));
+                .thenReturn(java.util.Map.of(alpha.getAtletaUuid(), new RankingStatsService.Goals(0L, null, 0L, null, List.of(), null, 2L, 1L, 0L, 1L)));
 
         List<TeamLeaderboardEntryResponse> result = service.getLeaderboard(77L, alpha.getAtletaUuid());
 
         assertEquals(List.of("Alpha", "Beta", "Sin rating"), result.stream().map(TeamLeaderboardEntryResponse::alias).toList());
         assertEquals(1, result.get(0).rank());
         assertEquals(1, result.get(1).rank());
+        assertEquals(2, result.get(0).matchesPlayed());
+        assertEquals(0, result.get(1).matchesPlayed());
         assertEquals(0L, result.get(0).goalsScored());
         assertNull(result.get(1).goalsScored());
-        assertEquals(BigDecimal.valueOf(80).setScale(2), result.get(0).score());
+        assertEquals(new BigDecimal("80.37"), result.get(0).score());
         assertNull(result.get(2).score());
         assertEquals(false, result.get(2).rated());
-        verify(playerRatingRepository).findByPlayerProfileIds(List.of(
+        verify(ratingService).calculateHybridOVRBatch(List.of(
                 alpha.getAtletaUuid(), beta.getAtletaUuid(), unrated.getAtletaUuid()));
     }
 
@@ -103,6 +103,8 @@ class TeamLeaderboardServiceTest {
         Team rival = new Team("Rival FC", beta);
         rival.setId(88L);
         Match external = match(MatchType.FRIENDLY);
+        Match league = match(MatchType.POINTS);
+        MatchTeam leagueSide = side(league, team, 0);
         Match internal = match(MatchType.INTERNAL);
         Match unfinished = match(MatchType.POINTS);
         unfinished.setEstado(MatchStatus.CREADO);
@@ -113,16 +115,17 @@ class TeamLeaderboardServiceTest {
         MatchTeam unfinishedSide = side(unfinished, team, 2);
         MatchTeam unfinishedRival = side(unfinished, rival, 1);
         when(teamMemberRepository.findActiveByTeam(team)).thenReturn(List.of(member(alpha)));
-        when(matchTeamRepository.findByTeam(team)).thenReturn(List.of(externalSide, internalSide, unfinishedSide));
+        when(matchTeamRepository.findByTeam(team)).thenReturn(List.of(externalSide, leagueSide, internalSide, unfinishedSide));
+        when(matchTeamRepository.findByMatch(league)).thenReturn(List.of(leagueSide, side(league, rival, 0)));
         when(matchTeamRepository.findByMatch(external)).thenReturn(List.of(externalSide, externalRival));
 
         TeamExternalRecordResponse record = service.getExternalRecord(77L, alpha.getAtletaUuid());
 
-        assertEquals(1, record.matchesPlayed());
+        assertEquals(2, record.matchesPlayed());
         assertEquals(1, record.wins());
-        assertEquals(0, record.draws());
+        assertEquals(1, record.draws());
         assertEquals(0, record.losses());
-        assertEquals(3, record.points());
+        assertEquals(4, record.points());
         verify(matchTeamRepository).findByMatch(external);
         verify(matchTeamRepository, org.mockito.Mockito.never()).findByMatch(internal);
         verify(matchTeamRepository, org.mockito.Mockito.never()).findByMatch(unfinished);
@@ -139,13 +142,6 @@ class TeamLeaderboardServiceTest {
         TeamMember member = new TeamMember(team, player);
         member.setActivo(true);
         return member;
-    }
-
-    private PlayerRating rating(PlayerProfile player, int score, int matches) {
-        PlayerRating rating = new PlayerRating(
-                player, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(score));
-        rating.setMatchesPlayed(matches);
-        return rating;
     }
 
     private Match match(MatchType type) {

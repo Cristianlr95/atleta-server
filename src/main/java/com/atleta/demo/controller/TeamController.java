@@ -1,6 +1,7 @@
 package com.atleta.demo.controller;
 
 import com.atleta.demo.dto.request.CreateTeamRequest;
+import com.atleta.demo.dto.request.UpdateTeamRequest;
 import com.atleta.demo.dto.response.TeamActiveMemberResponse;
 import com.atleta.demo.dto.response.TeamResponse;
 import com.atleta.demo.security.AuthenticatedUserUtils;
@@ -9,9 +10,12 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,8 +23,10 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -146,13 +152,111 @@ public class TeamController {
         }
     }
 
+    @PatchMapping(value = "/{teamId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Editar el nombre de un equipo activo como capitán vigente")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Equipo actualizado"),
+            @ApiResponse(responseCode = "400", description = "Se requiere únicamente el campo nombre con un valor válido"),
+            @ApiResponse(responseCode = "401", description = "Sesión requerida"),
+            @ApiResponse(responseCode = "403", description = "El actor no es el capitán activo"),
+            @ApiResponse(responseCode = "404", description = "Equipo activo no encontrado"),
+            @ApiResponse(responseCode = "409", description = "El nombre entra en conflicto con un equipo existente")
+    })
+    public ResponseEntity<TeamResponse> updateTeam(
+            @PathVariable Long teamId,
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody UpdateTeamRequest request
+    ) {
+        UUID actorUuid = AuthenticatedUserUtils.currentUserUuid(jwt);
+        try {
+            return ResponseEntity.ok(teamService.updateTeam(teamId, actorUuid, request));
+        } catch (EntityNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        } catch (DataIntegrityViolationException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        }
+    }
+
+    @PutMapping("/{teamId}/captain")
+    @Operation(summary = "Transferir la capitanía a otro integrante activo")
+    public ResponseEntity<CaptainResponse> transferCaptain(
+            @PathVariable Long teamId,
+            @AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody TransferCaptainRequest request
+    ) {
+        try {
+            UUID actorUuid = AuthenticatedUserUtils.currentUserUuid(jwt);
+            UUID captainUuid = teamService.transferCaptain(teamId, actorUuid, request.targetPlayerUuid());
+            return ResponseEntity.ok(new CaptainResponse(teamId, captainUuid));
+        } catch (DataIntegrityViolationException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        } catch (EntityNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        }
+    }
+
+    public record TransferCaptainRequest(@NotNull UUID targetPlayerUuid) {}
+
+    public record CaptainResponse(Long teamId, UUID captainPlayerUuid) {}
+
+    @DeleteMapping("/{teamId}/members/me")
+    @Operation(summary = "Abandonar un equipo", description = "El capitán debe transferir el cargo antes de abandonar")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Membresía desactivada"),
+            @ApiResponse(responseCode = "400", description = "Solicitud inválida o membresía ambigua"),
+            @ApiResponse(responseCode = "401", description = "Sesión requerida"),
+            @ApiResponse(responseCode = "404", description = "Equipo activo o membresía activa no encontrados"),
+            @ApiResponse(responseCode = "409", description = "El actor es el capitán activo")
+    })
+    public ResponseEntity<Void> leaveTeam(@PathVariable Long teamId, @AuthenticationPrincipal Jwt jwt) {
+        try {
+            teamService.leaveTeam(teamId, AuthenticatedUserUtils.currentUserUuid(jwt));
+            return ResponseEntity.noContent().build();
+        } catch (EntityNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        }
+    }
+
+    @DeleteMapping("/{teamId}/members/{playerUuid}")
+    @Operation(summary = "Retirar a un jugador del equipo como capitán activo",
+            description = "Desactiva la membresía del jugador y conserva su historial deportivo")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Membresía desactivada"),
+            @ApiResponse(responseCode = "400", description = "El destinatario no es otro jugador activo con una sola membresía"),
+            @ApiResponse(responseCode = "401", description = "Sesión requerida"),
+            @ApiResponse(responseCode = "403", description = "El actor no es el capitán activo del equipo"),
+            @ApiResponse(responseCode = "404", description = "Equipo activo o membresía activa no encontrados")
+    })
+    public ResponseEntity<Void> removeMember(
+            @PathVariable Long teamId,
+            @PathVariable UUID playerUuid,
+            @AuthenticationPrincipal Jwt jwt
+    ) {
+        try {
+            teamService.removeMember(teamId, AuthenticatedUserUtils.currentUserUuid(jwt), playerUuid);
+            return ResponseEntity.noContent().build();
+        } catch (EntityNotFoundException e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().build();
+        }
+    }
+
     @DeleteMapping("/{teamId}")
     @Operation(summary = "Archivar equipo",
-            description = "Archiva logicamente un equipo solo si el actor es el creador")
+            description = "Archiva el equipo como capitán activo identificado por el JWT. "
+                    + "Un reintento por el mismo capitán devuelve 204 si el equipo ya está archivado.")
     @ApiResponses(value = {
-            @ApiResponse(responseCode = "204", description = "Equipo archivado exitosamente"),
-            @ApiResponse(responseCode = "403", description = "No autorizado para eliminar el equipo"),
-            @ApiResponse(responseCode = "404", description = "Equipo o jugador no encontrado")
+            @ApiResponse(responseCode = "204", description = "Equipo archivado o ya archivado"),
+            @ApiResponse(responseCode = "401", description = "Sesión requerida"),
+            @ApiResponse(responseCode = "403", description = "El actor no es el capitán activo o actorUuid no coincide con el JWT"),
+            @ApiResponse(responseCode = "404", description = "Equipo no encontrado")
     })
     public ResponseEntity<Void> deleteTeam(
             @PathVariable Long teamId,

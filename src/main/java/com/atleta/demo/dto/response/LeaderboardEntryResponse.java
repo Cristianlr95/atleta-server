@@ -20,6 +20,8 @@ public class LeaderboardEntryResponse {
     private Long draws;
     private Long goalsScored;
     private Long goalsForRole;
+    private Long assistsMade;
+    private Long assistsForRole;
     private Long mvpCount;
     private Long mvpForRole;
     private java.util.List<String> recentResults;
@@ -28,6 +30,10 @@ public class LeaderboardEntryResponse {
     public void setRecentResults(java.util.List<String> value) { recentResults = value; }
     public java.util.List<String> getResultsForRole() { return resultsForRole; }
     public void setResultsForRole(java.util.List<String> value) { resultsForRole = value; }
+    public Long getAssistsMade() { return assistsMade; }
+    public void setAssistsMade(Long value) { this.assistsMade = value; }
+    public Long getAssistsForRole() { return assistsForRole; }
+    public void setAssistsForRole(Long value) { this.assistsForRole = value; }
     public Long getMvpCount() { return mvpCount; }
     public void setMvpCount(Long value) { this.mvpCount = value; }
     public Long getMvpForRole() { return mvpForRole; }

@@ -5,12 +5,14 @@ import com.atleta.demo.dto.response.AthleteResponse;
 import com.atleta.demo.entity.Athlete;
 import com.atleta.demo.repository.AthleteRepository;
 import com.atleta.demo.repository.PlayerProfileRepository;
+import com.atleta.demo.repository.RefreshSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -38,15 +40,21 @@ public class AthleteService {
     private final AthleteRepository athleteRepository;
     private final PlayerProfileRepository playerProfileRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TeamService teamService;
+    private final RefreshSessionRepository refreshSessionRepository;
 
     public AthleteService(
             AthleteRepository athleteRepository,
             PlayerProfileRepository playerProfileRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            TeamService teamService,
+            RefreshSessionRepository refreshSessionRepository
     ) {
         this.athleteRepository = athleteRepository;
         this.playerProfileRepository = playerProfileRepository;
         this.passwordEncoder = passwordEncoder;
+        this.teamService = teamService;
+        this.refreshSessionRepository = refreshSessionRepository;
     }
 
     /**
@@ -220,7 +228,7 @@ public class AthleteService {
             throw new IllegalArgumentException("La confirmación de eliminación no es válida");
         }
 
-        Athlete athlete = athleteRepository.findById(atletaUuid)
+        Athlete athlete = athleteRepository.findByIdForUpdate(atletaUuid)
                 .orElseThrow(() -> new IllegalArgumentException("No se encontró atleta con UUID: " + atletaUuid));
 
         if (athlete.getDeletedAt() != null) {
@@ -232,6 +240,8 @@ public class AthleteService {
             throw new IllegalArgumentException("La contraseña actual es incorrecta");
         }
 
+        teamService.archiveTeamsForAccountDeletion(atletaUuid);
+        refreshSessionRepository.revokeAllByAthleteUuid(atletaUuid, Instant.now());
         playerProfileRepository.findById(atletaUuid).ifPresent(profile -> {
             profile.setAlias("Jugador eliminado");
             playerProfileRepository.save(profile);

@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.test.annotation.DirtiesContext;
@@ -26,7 +25,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
-import com.atleta.demo.config.TestConfig;
+import com.atleta.demo.service.PlayerProfileService;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -53,7 +52,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * - 3.5: Múltiples posiciones con diferentes prioridades
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(TestConfig.class)
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional
@@ -73,6 +71,9 @@ public class PlayerProfileControllerIntegrationTest {
 
     @Autowired
     private MatchRepository matchRepository;
+
+    @Autowired
+    private PlayerProfileService playerProfileService;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -199,7 +200,8 @@ public class PlayerProfileControllerIntegrationTest {
                 .andExpect(status().isCreated());
 
         // When & Then
-        mockMvc.perform(get("/api/v1/player-profiles/by-alias/{alias}", "AliasTest"))
+        mockMvc.perform(get("/api/v1/player-profiles/by-alias/{alias}", "AliasTest")
+                .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.alias").value("AliasTest"))
                 .andExpect(jsonPath("$.atletaUuid").value(testAthleteUuid.toString()));
@@ -452,7 +454,7 @@ public class PlayerProfileControllerIntegrationTest {
     }
 
     @Test
-    void testUpdateTrustScore_Success() throws Exception {
+    void testManualTrustScoreWriteIsForbidden() throws Exception {
         // Given - Create profile first
         CreatePlayerProfileRequest createRequest = new CreatePlayerProfileRequest();
         createRequest.setAtletaUuid(testAthleteUuid);
@@ -474,12 +476,20 @@ public class PlayerProfileControllerIntegrationTest {
                 .with(jwtFor(testAthleteUuid))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(trustRequest)))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.trustScore").value(110));
+                .andExpect(jsonPath("$.trustScore").value(100));
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/trust-history", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
     }
 
     @Test
-    void testUpdateTrustScore_UsesJwtSubjectWhenBodyOmitsPlayerUuid() throws Exception {
+    void testManualTrustScoreWriteWithoutBodyUuidIsForbidden() throws Exception {
         CreatePlayerProfileRequest createRequest = new CreatePlayerProfileRequest();
         createRequest.setAtletaUuid(testAthleteUuid);
         createRequest.setAlias("TrustJwtSubjectTest");
@@ -499,8 +509,16 @@ public class PlayerProfileControllerIntegrationTest {
                           "motivo": "Good behavior without body uuid"
                         }
                         """))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.trustScore").value(110));
+                .andExpect(jsonPath("$.trustScore").value(100));
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/trust-history", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
     }
 
     @Test
@@ -520,10 +538,10 @@ public class PlayerProfileControllerIntegrationTest {
         trustRequest.setCambio(950);
         trustRequest.setMotivo("Sustained reliability");
 
-        mockMvc.perform(put("/api/v1/player-profiles/trust-score")
-                .with(jwtFor(testAthleteUuid))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(trustRequest)))
+        playerProfileService.updateTrustScore(trustRequest);
+
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.trustScore").value(1000));
     }
@@ -546,11 +564,7 @@ public class PlayerProfileControllerIntegrationTest {
         trustRequest.setCambio(15);
         trustRequest.setMotivo("Excellent performance");
 
-        mockMvc.perform(put("/api/v1/player-profiles/trust-score")
-                .with(jwtFor(testAthleteUuid))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(trustRequest)))
-                .andExpect(status().isOk());
+        playerProfileService.updateTrustScore(trustRequest);
 
         // When & Then - Get trust history
         mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/trust-history", testAthleteUuid)
@@ -614,10 +628,10 @@ public class PlayerProfileControllerIntegrationTest {
         trustRequest.setMotivo("Late cancellation");
         trustRequest.setMatchId(match.getId());
 
-        mockMvc.perform(put("/api/v1/player-profiles/trust-score")
-                .with(jwtFor(testAthleteUuid))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(trustRequest)))
+        playerProfileService.updateTrustScore(trustRequest);
+
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.trustScore").value(95));
 
@@ -656,15 +670,12 @@ public class PlayerProfileControllerIntegrationTest {
             trustRequest.setCambio(i * 10); // 0, 10, 20
             trustRequest.setMotivo("Test adjustment");
 
-            mockMvc.perform(put("/api/v1/player-profiles/trust-score")
-                    .with(jwtFor(athlete.getAtletaUuid()))
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(objectMapper.writeValueAsString(trustRequest)))
-                    .andExpect(status().isOk());
+            playerProfileService.updateTrustScore(trustRequest);
         }
 
         // When & Then - Search by trust score range
         mockMvc.perform(get("/api/v1/player-profiles/by-trust-score")
+                .with(jwtFor(testAthleteUuid))
                 .param("minScore", "105")
                 .param("maxScore", "125"))
                 .andExpect(status().isOk())
@@ -710,6 +721,7 @@ public class PlayerProfileControllerIntegrationTest {
 
         // When & Then - Search by athlete name
         mockMvc.perform(get("/api/v1/player-profiles/search")
+                .with(jwtFor(testAthleteUuid))
                 .param("nombre", "John"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(2)))
@@ -717,7 +729,7 @@ public class PlayerProfileControllerIntegrationTest {
     }
 
     @Test
-    void testAddExperienceToPosition_Success() throws Exception {
+    void testManualExperienceBlockedButInternalExperiencePersists() throws Exception {
         // Given - Create profile and add position
         CreatePlayerProfileRequest createRequest = new CreatePlayerProfileRequest();
         createRequest.setAtletaUuid(testAthleteUuid);
@@ -745,9 +757,15 @@ public class PlayerProfileControllerIntegrationTest {
                 testAthleteUuid, testPositionId)
                 .with(jwtFor(testAthleteUuid))
                 .param("xp", "50"))
-                .andExpect(status().isOk());
+                .andExpect(status().isForbidden());
 
-        // Verify XP was added
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/positions", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].xp").value(0));
+
+        playerProfileService.addExperienceToPosition(testAthleteUuid, testPositionId, 50);
+        // Verify server-side XP was added
         mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}/positions", testAthleteUuid)
                 .with(jwtFor(testAthleteUuid)))
                 .andExpect(status().isOk())

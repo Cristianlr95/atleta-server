@@ -234,6 +234,7 @@ class MatchPostMatchRatingServiceTest {
         match.setFinalScoreLocal(0);
         match.setFinalScoreAway(0);
         MatchPlayer participant = matchPlayer(match, team(1L), player(), position(positionName), true);
+        participant.setTeamSide(MatchTeamSide.LOCAL);
         when(matchTeamRepository.findByMatch(match)).thenReturn(List.of());
         when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(participant));
         when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
@@ -241,6 +242,43 @@ class MatchPostMatchRatingServiceTest {
         ArgumentCaptor<List<PlayerPerformanceDto>> captor = ArgumentCaptor.forClass(List.class);
         verify(ratingService).updatePlayerRatings(eq(44L), captor.capture());
         assertEquals(expectedRole, captor.getValue().get(0).getRoleType());
+    }
+
+    @Test
+    void internalMatchRejectsMissingSideBeforeAnyRatingWrite() {
+        Match match = match(48L);
+        match.setMatchType(MatchType.INTERNAL);
+        match.setFinalScoreLocal(2);
+        match.setFinalScoreAway(1);
+        Team club = team(1L);
+        MatchPlayer valid = matchPlayer(match, club, player(), position("Defensa"), true);
+        valid.setTeamSide(MatchTeamSide.VISITA);
+        MatchPlayer unresolved = matchPlayer(match, club, player(), position("Delantero"), true);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of());
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(valid, unresolved));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+
+        assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
+        verify(ratingService, never()).updateConfirmedRotativeGoalkeeperRatings(any(), any());
+    }
+
+    @Test
+    void friendlyMatchRejectsSideContradictingRegisteredTeam() {
+        Match match = match(49L);
+        Team home = team(1L);
+        Team away = team(2L);
+        MatchPlayer valid = matchPlayer(match, home, player(), position("Defensa"), true);
+        MatchPlayer contradictory = matchPlayer(match, away, player(), position("Delantero"), true);
+        contradictory.setTeamSide(MatchTeamSide.LOCAL);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(
+                matchTeam(match, home, true, 2), matchTeam(match, away, false, 1)));
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(valid, contradictory));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+
+        assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
+        verify(ratingService, never()).updateConfirmedRotativeGoalkeeperRatings(any(), any());
     }
 
     private Match match(Long id) {

@@ -12,6 +12,7 @@ import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchMode;
 import com.atleta.demo.enums.MatchResultType;
 import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchTeamSide;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.MatchEventRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
@@ -208,6 +209,7 @@ class MatchRatingIntegrationTest {
             localPlayer.setAlias("Local " + i);
             MatchPlayer matchPlayer = new MatchPlayer(sampleMatch, localTeam, localPlayer, attackPosition, PlayerRole.JUGADOR);
             matchPlayer.setConfirmado(true);
+            matchPlayer.setTeamSide(MatchTeamSide.LOCAL);
             matchPlayers.add(matchPlayer);
         }
 
@@ -217,11 +219,13 @@ class MatchRatingIntegrationTest {
             awayPlayer.setAlias("Visitante " + i);
             MatchPlayer matchPlayer = new MatchPlayer(sampleMatch, visitingTeam, awayPlayer, defensePosition, PlayerRole.JUGADOR);
             matchPlayer.setConfirmado(true);
+            matchPlayer.setTeamSide(MatchTeamSide.VISITA);
             matchPlayers.add(matchPlayer);
         }
 
         MatchPlayer creatorParticipation = new MatchPlayer(sampleMatch, localTeam, creator, attackPosition, PlayerRole.CAPITAN);
         creatorParticipation.setConfirmado(true);
+        creatorParticipation.setTeamSide(MatchTeamSide.LOCAL);
         matchPlayers.add(creatorParticipation);
 
         PlayerProfile scorer = matchPlayers.get(0).getPlayer();
@@ -247,6 +251,8 @@ class MatchRatingIntegrationTest {
         when(matchRepository.save(any(Match.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(matchTeamRepository.findByMatch(any(Match.class))).thenReturn(matchTeams);
         when(matchPlayerRepository.findByMatch(any(Match.class))).thenReturn(matchPlayers);
+        when(matchPlayerRepository.findByMatchAndPlayer(sampleMatch, matchPlayers.get(0).getPlayer()))
+                .thenReturn(Optional.of(matchPlayers.get(0)));
         when(matchEventRepository.findByMatchOrderByCreatedAt(any(Match.class))).thenReturn(matchEvents);
         when(matchEventRepository.findPendingEventsByMatch(any(Match.class))).thenReturn(List.of());
 
@@ -257,6 +263,8 @@ class MatchRatingIntegrationTest {
 
         verify(ratingService, times(1)).updatePlayerRatings(matchIdCaptor.capture(), performanceCaptor.capture());
         assertEquals(1L, matchIdCaptor.getValue());
+        assertEquals(2, sampleMatch.getFinalScoreLocal());
+        assertEquals(0, sampleMatch.getFinalScoreAway());
         assertEquals(matchPlayers.size(), performanceCaptor.getValue().size());
         assertEquals(MatchResultType.GANADO, performanceCaptor.getValue().get(0).getMatchResult());
         assertEquals(MatchResultType.PERDIDO, performanceCaptor.getValue().get(5).getMatchResult());
@@ -310,6 +318,8 @@ class MatchRatingIntegrationTest {
         when(matchRepository.save(any(Match.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(matchTeamRepository.findByMatch(sampleMatch)).thenReturn(matchTeams);
         when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(matchPlayers);
+        when(matchPlayerRepository.findByMatchAndPlayer(sampleMatch, matchPlayers.get(0).getPlayer()))
+                .thenReturn(Optional.of(matchPlayers.get(0)));
         when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(matchEvents);
         when(matchEventRepository.findPendingEventsByMatch(sampleMatch)).thenReturn(List.of());
         doThrow(new RuntimeException("Error en calificaciones")).when(ratingService).updatePlayerRatings(any(), any());
@@ -319,6 +329,7 @@ class MatchRatingIntegrationTest {
                 () -> matchService.changeMatchStatus(1L, MatchStatus.FINALIZADO)
         );
         assertEquals("Error en calificaciones", exception.getMessage());
+        verify(ratingService, times(1)).updatePlayerRatings(any(), any());
 
         verify(matchRepository, times(1)).save(any(Match.class));
     }

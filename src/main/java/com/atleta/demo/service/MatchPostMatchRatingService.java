@@ -83,8 +83,8 @@ public class MatchPostMatchRatingService {
                 continue;
             }
 
-            if (match.isRotativeGoalkeeper() && internalMatch && matchPlayer.getTeamSide() == null) {
-                throw new IllegalStateException("Todos los jugadores confirmados deben tener equipo asignado para arquero rotativo");
+            if (internalMatch && matchPlayer.getTeamSide() == null) {
+                throw new IllegalStateException("Jugador confirmado sin lado identificable en partido interno");
             }
 
             MatchResultType playerResult = matchResult;
@@ -102,7 +102,14 @@ public class MatchPostMatchRatingService {
                             matchPlayer.getPlayer().getAtletaUuid(), match.getId());
                     continue;
                 }
-                if (Boolean.FALSE.equals(assignedTeam.getEsLocal())) {
+                MatchTeamSide assignedSide = Boolean.TRUE.equals(assignedTeam.getEsLocal())
+                        ? MatchTeamSide.LOCAL : Boolean.FALSE.equals(assignedTeam.getEsLocal())
+                        ? MatchTeamSide.VISITA : null;
+                if (assignedSide == null || (matchPlayer.getTeamSide() != null
+                        && matchPlayer.getTeamSide() != assignedSide)) {
+                    throw new IllegalStateException("Lado del jugador incompatible con su equipo en el partido");
+                }
+                if (assignedSide == MatchTeamSide.VISITA) {
                     playerResult = matchResult == MatchResultType.GANADO ? MatchResultType.PERDIDO
                             : matchResult == MatchResultType.PERDIDO ? MatchResultType.GANADO : MatchResultType.EMPATE;
                 }

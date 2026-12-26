@@ -9,12 +9,16 @@ import com.atleta.demo.dto.response.MatchPlayerResponse;
 import com.atleta.demo.entity.*;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchMode;
+import com.atleta.demo.enums.MatchType;
+import com.atleta.demo.enums.MatchTeamSide;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -273,29 +277,34 @@ class MatchServiceTest {
         verify(matchRepository, never()).save(any(Match.class));
     }
 
-    @Test
-    void joinMatch_ValidRequest_ShouldAddPlayerToMatch() {
+    @ParameterizedTest
+    @CsvSource({"JUGADOR,JUGADOR", "CAPITAN,JUGADOR", "DT,DT"})
+    void joinMatchPersistsOnlyRolesAllowedForSelfEnrollment(PlayerRole requestedRole, PlayerRole expectedRole) {
         // Arrange
-        when(matchRepository.findById(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
+        validJoinRequest.setRol(requestedRole);
+        when(matchRepository.findByIdForUpdate(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
         when(playerProfileRepository.findById(validJoinRequest.getPlayerUuid())).thenReturn(Optional.of(samplePlayer));
         when(teamRepository.findById(validJoinRequest.getTeamId())).thenReturn(Optional.of(sampleTeam));
         when(positionRepository.findById(validJoinRequest.getPositionId())).thenReturn(Optional.of(samplePosition));
         when(matchPlayerRepository.existsByMatchAndPlayer(sampleMatch, samplePlayer)).thenReturn(false);
         when(matchTeamRepository.existsByMatchAndTeam(sampleMatch, sampleTeam)).thenReturn(true);
         
-        MatchPlayer newMatchPlayer = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, samplePosition, validJoinRequest.getRol());
-        newMatchPlayer.setId(1L);
-        when(matchPlayerRepository.save(any(MatchPlayer.class))).thenReturn(newMatchPlayer);
+        when(matchPlayerRepository.save(any(MatchPlayer.class))).thenAnswer(invocation -> {
+            MatchPlayer participation = invocation.getArgument(0);
+            assertEquals(expectedRole, participation.getRol());
+            participation.setId(1L);
+            return participation;
+        });
 
         // Act
         MatchPlayerResponse response = matchService.joinMatch(validJoinRequest);
 
         // Assert
         assertNotNull(response);
-        assertEquals(validJoinRequest.getRol(), response.getRol());
+        assertEquals(expectedRole, response.getRol());
         assertFalse(response.getConfirmado()); // Initially not confirmed
 
-        verify(matchRepository).findById(validJoinRequest.getMatchId());
+        verify(matchRepository).findByIdForUpdate(validJoinRequest.getMatchId());
         verify(playerProfileRepository).findById(validJoinRequest.getPlayerUuid());
         verify(teamRepository).findById(validJoinRequest.getTeamId());
         verify(positionRepository).findById(validJoinRequest.getPositionId());
@@ -307,7 +316,7 @@ class MatchServiceTest {
     @Test
     void joinMatch_MatchNotFound_ShouldThrowException() {
         // Arrange
-        when(matchRepository.findById(validJoinRequest.getMatchId())).thenReturn(Optional.empty());
+        when(matchRepository.findByIdForUpdate(validJoinRequest.getMatchId())).thenReturn(Optional.empty());
 
         // Act & Assert
         IllegalArgumentException exception = assertThrows(
@@ -316,14 +325,14 @@ class MatchServiceTest {
         );
 
         assertEquals("Partido no encontrado: " + validJoinRequest.getMatchId(), exception.getMessage());
-        verify(matchRepository).findById(validJoinRequest.getMatchId());
+        verify(matchRepository).findByIdForUpdate(validJoinRequest.getMatchId());
         verify(playerProfileRepository, never()).findById(any());
     }
 
     @Test
     void joinMatch_PlayerAlreadyRegistered_ShouldThrowException() {
         // Arrange
-        when(matchRepository.findById(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
+        when(matchRepository.findByIdForUpdate(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
         when(playerProfileRepository.findById(validJoinRequest.getPlayerUuid())).thenReturn(Optional.of(samplePlayer));
         when(teamRepository.findById(validJoinRequest.getTeamId())).thenReturn(Optional.of(sampleTeam));
         when(positionRepository.findById(validJoinRequest.getPositionId())).thenReturn(Optional.of(samplePosition));
@@ -343,7 +352,7 @@ class MatchServiceTest {
     @Test
     void joinMatch_TeamNotInMatch_ShouldThrowException() {
         // Arrange
-        when(matchRepository.findById(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
+        when(matchRepository.findByIdForUpdate(validJoinRequest.getMatchId())).thenReturn(Optional.of(sampleMatch));
         when(playerProfileRepository.findById(validJoinRequest.getPlayerUuid())).thenReturn(Optional.of(samplePlayer));
         when(teamRepository.findById(validJoinRequest.getTeamId())).thenReturn(Optional.of(sampleTeam));
         when(positionRepository.findById(validJoinRequest.getPositionId())).thenReturn(Optional.of(samplePosition));
@@ -445,6 +454,29 @@ class MatchServiceTest {
     }
 
     @Test
+    void cannotLockAnInternalMatchWithUnassignedConfirmedPlayers() {
+        sampleMatch.setMatchType(MatchType.INTERNAL);
+        sampleMatch.getMatchTeams().add(new MatchTeam(sampleMatch, sampleTeam, true));
+        var roster = new java.util.ArrayList<MatchPlayer>();
+        for (int i = 0; i < 10; i++) {
+            var player = new MatchPlayer();
+            player.setConfirmado(true);
+            player.setPlayer(i == 0 ? samplePlayer : new PlayerProfile());
+            player.setTeamSide(i < 5 ? MatchTeamSide.LOCAL : MatchTeamSide.VISITA);
+            roster.add(player);
+        }
+        roster.getLast().setTeamSide(null);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(roster);
+        var error = assertThrows(IllegalArgumentException.class, () ->
+                matchService.changeMatchStatus(1L, MatchStatus.INICIADO, samplePlayer.getAtletaUuid()));
+        assertTrue(error.getMessage().contains("asignar"));
+        assertNull(sampleMatch.getStartedAt());
+        assertEquals(MatchStatus.CREADO, sampleMatch.getEstado());
+        verify(matchRepository, never()).save(any());
+    }
+
+    @Test
     void changeMatchStatus_ValidTransition_ShouldChangeStatus() {
         // Arrange
         Long matchId = 1L;
@@ -461,7 +493,7 @@ class MatchServiceTest {
         when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(java.util.Collections.emptyList());
 
         // Act
-        MatchResponse response = matchService.changeMatchStatus(matchId, newStatus);
+        MatchResponse response = matchService.changeMatchStatus(matchId, newStatus, samplePlayer.getAtletaUuid());
 
         // Assert
         assertNotNull(response);
@@ -537,7 +569,7 @@ class MatchServiceTest {
         request.setEventType(EventType.GOL);
         request.setRegisteredByUuid(samplePlayer.getAtletaUuid());
 
-        when(matchRepository.findById(99L)).thenReturn(Optional.of(startedMatch));
+        when(matchRepository.findByIdForUpdate(99L)).thenReturn(Optional.of(startedMatch));
 
         // Act + Assert
         IllegalArgumentException exception = assertThrows(
@@ -566,6 +598,24 @@ class MatchServiceTest {
                 () -> matchService.changeMatchStatus(100L, MatchStatus.FINALIZADO, unauthorizedUuid)
         );
         assertEquals("Solo el creador o capitanes pueden registrar/confirmar/finalizar", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CREADO,INICIADO", "CREADO,INVALIDO", "INICIADO,INVALIDO"})
+    void changeMatchStatus_RejectsUnauthorizedActorBeforeMutation(MatchStatus initial, MatchStatus target) {
+        sampleMatch.setEstado(initial);
+        UUID outsider = UUID.randomUUID();
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findCaptainsByMatch(sampleMatch)).thenReturn(List.of());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> matchService.changeMatchStatus(1L, target, outsider));
+
+        assertEquals("Solo el creador o capitanes pueden registrar/confirmar/finalizar", error.getMessage());
+        assertEquals(initial, sampleMatch.getEstado());
+        verify(matchRepository, never()).save(any(Match.class));
+        verify(matchPlayerRepository, never()).findByMatch(sampleMatch);
+        verifyNoInteractions(ratingService);
     }
 
     @Test

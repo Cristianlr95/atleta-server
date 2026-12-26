@@ -83,9 +83,19 @@ public class SocialService {
     }
 
     public SocialRequestResponse createFriendRequest(CreateFriendRequest request) {
-        PlayerProfile requester = getPlayer(request.getRequesterUuid());
-        PlayerProfile target = getPlayer(request.getTargetUuid());
-        validateDistinctUsers(requester.getAtletaUuid(), target.getAtletaUuid());
+        UUID requesterUuid = request.getRequesterUuid();
+        UUID targetUuid = request.getTargetUuid();
+        validateDistinctUsers(requesterUuid, targetUuid);
+        // All friendship creations acquire the same two profile locks in the same order.
+        boolean requesterFirst = requesterUuid.compareTo(targetUuid) < 0;
+        UUID firstUuid = requesterFirst ? requesterUuid : targetUuid;
+        UUID secondUuid = requesterFirst ? targetUuid : requesterUuid;
+        PlayerProfile first = playerProfileRepository.findFriendshipParticipantForUpdate(firstUuid)
+                .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + firstUuid));
+        PlayerProfile second = playerProfileRepository.findFriendshipParticipantForUpdate(secondUuid)
+                .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + secondUuid));
+        PlayerProfile requester = requesterFirst ? first : second;
+        PlayerProfile target = requesterFirst ? second : first;
 
         if (friendshipRepository.existsPairWithStatus(requester, target, RequestStatus.ACEPTADA)) {
             throw new IllegalArgumentException("Ya son amigos");
@@ -108,7 +118,7 @@ public class SocialService {
     }
 
     public SocialRequestResponse respondFriendRequest(Long requestId, RespondRequestDecision decision) {
-        Friendship friendship = friendshipRepository.findById(requestId)
+        Friendship friendship = friendshipRepository.findFriendshipForUpdate(requestId)
                 .orElseThrow(() -> new IllegalArgumentException("Solicitud de amistad no encontrada"));
         if (!friendship.getTarget().getAtletaUuid().equals(decision.getActorUuid())) {
             throw new AccessDeniedException("Solo el receptor puede responder la solicitud");
@@ -141,16 +151,20 @@ public class SocialService {
                 .toList();
     }
 
-    public SocialRequestResponse createTeamInvite(CreateTeamInviteRequest request) {
-        Team team = teamRepository.findById(request.getTeamId())
+    public SocialRequestResponse createTeamInvite(UUID actorUuid, CreateTeamInviteRequest request) {
+        Team team = teamRepository.findByIdForUpdate(request.getTeamId())
                 .orElseThrow(() -> new IllegalArgumentException("Equipo no encontrado"));
-        PlayerProfile requester = getPlayer(request.getRequesterUuid());
+        PlayerProfile requester = teamMemberRepository.findCaptainsByTeam(team).stream()
+                .map(TeamMember::getPlayer)
+                .filter(player -> player.getAtletaUuid().equals(actorUuid))
+                .findFirst()
+                .orElseThrow(() -> new AccessDeniedException("Solo el capitán activo puede invitar al equipo"));
+        if (Boolean.TRUE.equals(team.getArchived())) {
+            throw new IllegalArgumentException("El equipo está archivado");
+        }
         PlayerProfile target = getPlayer(request.getTargetUuid());
         validateDistinctUsers(requester.getAtletaUuid(), target.getAtletaUuid());
 
-        if (!teamMemberRepository.isActiveMember(team, requester)) {
-            throw new IllegalArgumentException("Solo un miembro activo del equipo puede invitar");
-        }
         if (teamMemberRepository.isActiveMember(team, target)) {
             throw new IllegalArgumentException("El jugador ya pertenece al equipo");
         }
@@ -181,6 +195,11 @@ public class SocialService {
         }
 
         boolean accepted = Boolean.TRUE.equals(decision.getAccept());
+        if (accepted) {
+            teamRepository.findByIdForUpdate(invite.getTeam().getId())
+                    .filter(team -> !Boolean.TRUE.equals(team.getArchived()))
+                    .orElseThrow(() -> new AccessDeniedException("El equipo ya no está disponible"));
+        }
         invite.setStatus(accepted ? RequestStatus.ACEPTADA : RequestStatus.RECHAZADA);
         invite.setRespondedAt(LocalDateTime.now());
         invite = teamInviteRepository.save(invite);
@@ -636,7 +655,7 @@ public class SocialService {
                         player.getAtletaUuid(),
                         player.getAlias(),
                         player.getAthlete() != null ? player.getAthlete().getNombre() : null,
-                        player.getAthlete() != null ? player.getAthlete().getEmail() : null
+                        null // Never disclose another player's email through social lookup.
                 ))
                 .toList();
     }

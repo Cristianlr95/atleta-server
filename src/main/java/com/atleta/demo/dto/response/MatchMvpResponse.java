@@ -14,6 +14,7 @@ public class MatchMvpResponse {
     @JsonSerialize(using = ServerLocalDateTimeSerializer.class)
     private LocalDateTime closesAt;
     private boolean open;
+    private long totalRecordedVotes;
     private UUID myVote;
     private UUID winnerUserId;
     private String winnerAlias;
@@ -50,6 +51,14 @@ public class MatchMvpResponse {
 
     public void setOpen(boolean open) {
         this.open = open;
+    }
+
+    public long getTotalRecordedVotes() {
+        return totalRecordedVotes;
+    }
+
+    public void setTotalRecordedVotes(long totalRecordedVotes) {
+        this.totalRecordedVotes = totalRecordedVotes;
     }
 
     public UUID getMyVote() {

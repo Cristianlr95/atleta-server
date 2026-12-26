@@ -148,10 +148,127 @@ class RatingServiceTest {
         var rating = new PlayerRating(player, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(70));
         when(playerRatingRepository.findByRoleType(RoleType.ATAQUE)).thenReturn(List.of(rating));
         when(rankingGoalsService.calculate(List.of(id), null, RoleType.ATAQUE))
-                .thenReturn(Map.of(id, new RankingStatsService.Goals(5L, 3L)));
+                .thenReturn(Map.of(id, new RankingStatsService.Goals(5L, 3L, 0L, 0L,
+                        List.of(), List.of(), 7L, 4L, 2L, 1L, 3L, 1L, 1L, 1L)));
         var rows = ratingService.getLeaderboard(RoleType.ATAQUE, 10);
         assertEquals(5L, rows.getFirst().getGoalsScored());
         assertEquals(3L, rows.getFirst().getGoalsForRole());
+        assertEquals(3, rows.getFirst().getMatchesPlayed());
+        assertEquals(1L, rows.getFirst().getWins());
+        assertEquals(1L, rows.getFirst().getLosses());
+        assertEquals(1L, rows.getFirst().getDraws());
+        org.mockito.Mockito.verifyNoInteractions(ratingHistoryRepository);
+    }
+
+    @Test
+    void roleLeaderboardExcludesBaseAndOtherRoleHistoryBeforeLimitAndBreaksTies() {
+        var base = rankingPlayer("44444444-4444-4444-4444-444444444444", "Base");
+        var otherRole = rankingPlayer("33333333-3333-3333-3333-333333333333", "Other");
+        var beta = rankingPlayer("22222222-2222-2222-2222-222222222222", "alpha");
+        var alpha = rankingPlayer("11111111-1111-1111-1111-111111111111", "Alpha");
+        var baseRating = rankingRating(base, RoleType.ATAQUE, 95, 0);
+        var otherRating = rankingRating(otherRole, RoleType.ATAQUE, 90, 7);
+        var betaRating = rankingRating(beta, RoleType.ATAQUE, 80, 1);
+        var alphaRating = rankingRating(alpha, RoleType.ATAQUE, 80, 1);
+        var lowerAlphaRating = new PlayerRating(alpha, RoleType.ATAQUE, PriorityLevel.SECUNDARIA, BigDecimal.valueOf(70));
+        when(playerRatingRepository.findByRoleType(RoleType.ATAQUE))
+                .thenReturn(List.of(betaRating, lowerAlphaRating, otherRating, alphaRating, baseRating));
+        var ids = List.of(base.getAtletaUuid(), otherRole.getAtletaUuid(), alpha.getAtletaUuid(), beta.getAtletaUuid());
+        var played = new RankingStatsService.Goals(0L, 0L, 0L, 0L,
+                List.of(), List.of(), 1L, 1L, 0L, 0L, 1L, 1L, 0L, 0L);
+        var other = new RankingStatsService.Goals(0L, null, 0L, null,
+                List.of(), null, 7L, 7L, 0L, 0L, 0L, 0L, 0L, 0L);
+        when(rankingGoalsService.calculate(ids, null, RoleType.ATAQUE))
+                .thenReturn(Map.of(alpha.getAtletaUuid(), played, beta.getAtletaUuid(), played,
+                        otherRole.getAtletaUuid(), other));
+
+        var limited = ratingService.getLeaderboard(RoleType.ATAQUE, 1);
+        assertEquals(1, limited.size());
+        assertEquals(alpha.getAtletaUuid(), limited.getFirst().getPlayerProfileId());
+        assertEquals(0, BigDecimal.valueOf(80).compareTo(limited.getFirst().getScore()));
+        var all = ratingService.getLeaderboard(RoleType.ATAQUE, 10);
+        assertEquals(List.of(alpha.getAtletaUuid(), beta.getAtletaUuid()),
+                all.stream().map(row -> row.getPlayerProfileId()).toList());
+        verify(rankingGoalsService, org.mockito.Mockito.times(2)).calculate(ids, null, RoleType.ATAQUE);
+    }
+
+    @Test
+    void globalLeaderboardCountsFinalizedHistoryInsteadOfRatingCounters() {
+        var player = rankingPlayer("11111111-1111-1111-1111-111111111111", "Alpha");
+        var missing = rankingPlayer("22222222-2222-2222-2222-222222222222", "Beta");
+        var first = rankingRating(player, RoleType.ATAQUE, 80, 1);
+        var second = rankingRating(missing, RoleType.ATAQUE, 70, 9);
+        var ids = List.of(player.getAtletaUuid(), missing.getAtletaUuid());
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(List.of(first, second));
+        when(playerRatingRepository.findByPlayerProfileIds(ids)).thenReturn(List.of(first, second));
+        when(rankingGoalsService.calculate(ids, null, null)).thenReturn(Map.of(player.getAtletaUuid(),
+                new RankingStatsService.Goals(4L, null, 1L, null, List.of(), null, 3L, 1L, 1L, 1L)));
+        var rows = ratingService.getLeaderboard(null, 10);
+        assertEquals(3, rows.getFirst().getMatchesPlayed());
+        assertEquals(1L, rows.getFirst().getWins());
+        assertEquals(1L, rows.getFirst().getLosses());
+        assertEquals(1L, rows.getFirst().getDraws());
+        assertEquals(0, rows.get(1).getMatchesPlayed());
+        org.mockito.Mockito.verifyNoInteractions(ratingHistoryRepository);
+    }
+
+    @Test
+    void globalLeaderboardUsesHybridOvrBeforeLimit() {
+        PlayerProfile alpha = rankingPlayer("11111111-1111-1111-1111-111111111111", "Alpha");
+        PlayerProfile beta = rankingPlayer("22222222-2222-2222-2222-222222222222", "Beta");
+        var aHigh = rankingRating(alpha, RoleType.ATAQUE, 90, 1);
+        var aLow = rankingRating(alpha, RoleType.DEFENSA, 40, 0);
+        var aOther = rankingRating(alpha, RoleType.ARQUERO, 40, 0);
+        var bHigh = rankingRating(beta, RoleType.ATAQUE, 80, 1);
+        var bOther = rankingRating(beta, RoleType.DEFENSA, 80, 0);
+        var bThird = rankingRating(beta, RoleType.ARQUERO, 80, 0);
+        var ids = List.of(alpha.getAtletaUuid(), beta.getAtletaUuid());
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(List.of(aHigh, bHigh));
+        when(playerRatingRepository.findByPlayerProfileIds(ids))
+                .thenReturn(List.of(aHigh, aLow, aOther, bHigh, bOther, bThird));
+
+        var limited = ratingService.getLeaderboard(null, 1);
+        assertEquals(1, limited.size());
+        assertEquals(beta.getAtletaUuid(), limited.getFirst().getPlayerProfileId());
+        assertEquals(new BigDecimal("80.00"), limited.getFirst().getScore());
+        assertEquals(limited.getFirst().getScore(), limited.getFirst().getRating());
+
+        var all = ratingService.getLeaderboard(null, 10);
+        assertEquals(List.of(beta.getAtletaUuid(), alpha.getAtletaUuid()),
+                all.stream().map(row -> row.getPlayerProfileId()).toList());
+        assertEquals(new BigDecimal("70.00"), all.get(1).getScore());
+        verify(playerRatingRepository, org.mockito.Mockito.times(2)).findByPlayerProfileIds(ids);
+    }
+
+    @Test
+    void globalLeaderboardOrdersEqualOvrByAliasThenUuidAndDeduplicatesPlayers() {
+        PlayerProfile z = rankingPlayer("33333333-3333-3333-3333-333333333333", "Zulu");
+        PlayerProfile b = rankingPlayer("22222222-2222-2222-2222-222222222222", "alpha");
+        PlayerProfile a = rankingPlayer("11111111-1111-1111-1111-111111111111", "Alpha");
+        var zr = rankingRating(z, RoleType.ATAQUE, 80, 1);
+        var br = rankingRating(b, RoleType.ATAQUE, 80, 1);
+        var ar = rankingRating(a, RoleType.ATAQUE, 80, 1);
+        var ar2 = rankingRating(a, RoleType.DEFENSA, 80, 1);
+        var active = List.of(zr, br, ar2, ar);
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(active);
+        when(playerRatingRepository.findByPlayerProfileIds(List.of(z.getAtletaUuid(), b.getAtletaUuid(), a.getAtletaUuid())))
+                .thenReturn(active);
+        var rows = ratingService.getLeaderboard(null, 10);
+        assertEquals(List.of(a.getAtletaUuid(), b.getAtletaUuid(), z.getAtletaUuid()),
+                rows.stream().map(row -> row.getPlayerProfileId()).toList());
+    }
+
+    private PlayerProfile rankingPlayer(String uuid, String alias) {
+        PlayerProfile player = new PlayerProfile();
+        player.setAtletaUuid(UUID.fromString(uuid));
+        player.setAlias(alias);
+        return player;
+    }
+
+    private PlayerRating rankingRating(PlayerProfile player, RoleType role, int score, int matches) {
+        PlayerRating rating = new PlayerRating(player, role, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(score));
+        rating.setMatchesPlayed(matches);
+        return rating;
     }
 
     @Test
@@ -307,14 +424,13 @@ class RatingServiceTest {
     }
 
     @Test
-    void manualRotativeUpdateProcessesExistingMatchOutsideBeta() {
-        when(matchRepository.findById(1L)).thenReturn(Optional.of(new Match()));
-        when(playerRatingRepository.findByRoleType(RoleType.ARQUERO)).thenReturn(List.of());
+    void manualRotativeUpdateIsDeniedBeforeAnyRepositoryOrCalculationCall() {
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> ratingService.updateRotativeGoalkeeperRatings(1L, MatchResultType.GANADO));
 
-        assertDoesNotThrow(() -> ratingService.updateRotativeGoalkeeperRatings(1L, MatchResultType.GANADO));
-
-        verify(matchRepository).findById(1L);
-        verify(playerRatingRepository).findByRoleType(RoleType.ARQUERO);
+        org.mockito.Mockito.verifyNoInteractions(matchRepository, playerRatingRepository,
+                ratingHistoryRepository, playerProfileRepository, playerPositionRepository,
+                calculationEngine, rankingGoalsService);
     }
     @Test
     void testUpdateRotativeGoalkeeperRatings_NullMatchId_ThrowsException() {

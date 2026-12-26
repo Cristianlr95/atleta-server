@@ -146,6 +146,155 @@ class SocialControllerIntegrationTest {
                 .andExpect(jsonPath("$.unreadCount").value(2));
     }
 
+    @Test
+    void authenticatedSearchReturnsPublicIdentityWithoutEmail() throws Exception {
+        String alias = "privacy-" + playerUuid.toString().substring(0, 12);
+        jdbcTemplate.update("UPDATE player_profiles SET alias = ? WHERE atleta_uuid = ?", alias, playerUuid);
+        mockMvc.perform(get("/api/v1/social/players/search")
+                        .with(jwtFor(UUID.randomUUID()))
+                        .param("q", alias))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].atletaUuid").value(playerUuid.toString()))
+                .andExpect(jsonPath("$[0].alias").value(alias))
+                .andExpect(jsonPath("$[0].athleteEmail").doesNotHaveJsonPath());
+    }
+
+    @Test
+    void rejectsReadingAnotherPlayersPrivateSocialResources() throws Exception {
+        UUID otherPlayer = UUID.randomUUID();
+        for (String collection : new String[]{"friendships", "team-invites", "match-invites", "notifications"}) {
+            mockMvc.perform(get("/api/v1/social/{collection}/{playerUuid}", collection, playerUuid)
+                            .with(jwtFor(otherPlayer)))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
+    @Autowired
+    private com.atleta.demo.service.SocialService socialService;
+
+    @Test
+    void crossedFriendRequestsCommitOnlyOneRelationAndNotification() throws Exception {
+        UUID other = insertFriendshipPlayer();
+        runCompeting(() -> sendFriendRequest(playerUuid, other),
+                () -> sendFriendRequest(other, playerUuid));
+        Assertions.assertEquals(1, friendshipCount(other));
+        Assertions.assertEquals(1, notificationCount(other, "SOLICITUD_AMISTAD"));
+    }
+
+    @Test
+    void concurrentFriendDecisionsCommitOnlyOneResponseAndNotification() throws Exception {
+        UUID other = insertFriendshipPlayer();
+        Long id = sendFriendRequest(playerUuid, other).getId();
+        runCompeting(() -> decideFriendRequest(id, other, true),
+                () -> decideFriendRequest(id, other, false));
+        Assertions.assertEquals(1, friendshipCount(other));
+        String state = jdbcTemplate.queryForObject("SELECT status FROM friendships WHERE id = ?", String.class, id);
+        Assertions.assertTrue(java.util.Set.of("ACEPTADA", "RECHAZADA").contains(state));
+        Assertions.assertEquals(1, notificationCount(other, "RESPUESTA_AMISTAD"));
+    }
+
+    @Test
+    void rejectedFriendRequestCanBeResentWithFreshIdentity() {
+        UUID other = insertFriendshipPlayer();
+        Long oldId = sendFriendRequest(playerUuid, other).getId();
+        decideFriendRequest(oldId, other, false);
+        Long newId = sendFriendRequest(playerUuid, other).getId();
+        Assertions.assertNotEquals(oldId, newId);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> decideFriendRequest(oldId, other, true));
+        Assertions.assertEquals(2, friendshipCount(other));
+        Assertions.assertEquals(2, notificationCount(other, "SOLICITUD_AMISTAD"));
+        Assertions.assertEquals("RECHAZADA", jdbcTemplate.queryForObject("SELECT status FROM friendships WHERE id = ?", String.class, oldId));
+        Assertions.assertEquals("PENDIENTE", jdbcTemplate.queryForObject("SELECT status FROM friendships WHERE id = ?", String.class, newId));
+        decideFriendRequest(newId, other, true);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> sendFriendRequest(other, playerUuid));
+    }
+
+    @Test
+    void rejectedFriendRequestCanBeResentInReverseDirection() {
+        UUID other = insertFriendshipPlayer();
+        Long oldId = sendFriendRequest(playerUuid, other).getId();
+        decideFriendRequest(oldId, other, false);
+        Long newId = sendFriendRequest(other, playerUuid).getId();
+        Assertions.assertNotEquals(oldId, newId);
+        Assertions.assertEquals(2, friendshipCount(other));
+        Assertions.assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> decideFriendRequest(newId, other, true));
+        decideFriendRequest(newId, playerUuid, true);
+    }
+
+    @Test
+    void databaseRejectsCrossedActiveFriendshipsEvenOutsideService() {
+        UUID other = insertFriendshipPlayer();
+        sendFriendRequest(playerUuid, other);
+        Assertions.assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> jdbcTemplate.update("INSERT INTO friendships (requester_user_id, target_user_id, status) VALUES (?, ?, 'PENDIENTE')", other, playerUuid));
+        Assertions.assertEquals(1, friendshipCount(other));
+    }
+
+    private UUID insertFriendshipPlayer() {
+        UUID other = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO athletes (atleta_uuid, nombre, email, password_hash, created_at, updated_at, version) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+                other, "Otro jugador", "friend-" + other + "@example.com", "hashedpassword");
+        jdbcTemplate.update("INSERT INTO player_profiles (atleta_uuid, alias, trust_score, created_at, updated_at, version) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+                other, "friend-" + other.toString().substring(0, 12), 100);
+        return other;
+    }
+
+    private com.atleta.demo.dto.response.SocialRequestResponse sendFriendRequest(UUID from, UUID to) {
+        var request = new com.atleta.demo.dto.request.CreateFriendRequest();
+        request.setRequesterUuid(from);
+        request.setTargetUuid(to);
+        return socialService.createFriendRequest(request);
+    }
+
+    private com.atleta.demo.dto.response.SocialRequestResponse decideFriendRequest(Long id, UUID actor, boolean accept) {
+        var decision = new com.atleta.demo.dto.request.RespondRequestDecision();
+        decision.setActorUuid(actor);
+        decision.setAccept(accept);
+        return socialService.respondFriendRequest(id, decision);
+    }
+
+    private int friendshipCount(UUID other) {
+        return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM friendships WHERE (requester_user_id = ? AND target_user_id = ?) OR (requester_user_id = ? AND target_user_id = ?)",
+                Integer.class, playerUuid, other, other, playerUuid);
+    }
+
+    private int notificationCount(UUID other, String type) {
+        return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM notifications WHERE type = ? AND recipient_user_id IN (?, ?)",
+                Integer.class, type, playerUuid, other);
+    }
+
+    private void runCompeting(java.util.concurrent.Callable<?> first, java.util.concurrent.Callable<?> second) throws Exception {
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var ready = new java.util.concurrent.CountDownLatch(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var a = executor.submit(() -> attemptFriendOperation(first, ready, start));
+            var b = executor.submit(() -> attemptFriendOperation(second, ready, start));
+            Assertions.assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            start.countDown();
+            boolean aSuccess = a.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            boolean bSuccess = b.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            Assertions.assertNotEquals(aSuccess, bSuccess, "Exactly one operation must commit");
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private boolean attemptFriendOperation(java.util.concurrent.Callable<?> operation,
+            java.util.concurrent.CountDownLatch ready, java.util.concurrent.CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent start timeout");
+        try {
+            operation.call();
+            return true;
+        } catch (IllegalArgumentException rejected) {
+            return false;
+        }
+    }
+
     private SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtFor(UUID subject) {
         return SecurityMockMvcRequestPostProcessors.jwt().jwt(jwt -> jwt.subject(subject.toString()));
     }

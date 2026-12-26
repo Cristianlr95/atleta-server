@@ -6,9 +6,7 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "friendships", uniqueConstraints = {
-        @UniqueConstraint(columnNames = {"requester_user_id", "target_user_id"})
-})
+@Table(name = "friendships")
 public class Friendship extends BaseEntity {
 
     @ManyToOne(fetch = FetchType.LAZY)

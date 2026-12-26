@@ -10,6 +10,7 @@ import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.EventType;
 import com.atleta.demo.enums.MatchResult;
 import com.atleta.demo.enums.MatchTeamSide;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchEventRepository;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
@@ -19,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +78,7 @@ public class MatchPlayerHistoryService {
             }
         }
 
+        List<HistoryParticipant> eligiblePlayers = new ArrayList<>();
         for (MatchPlayer matchPlayer : players) {
             if (!Boolean.TRUE.equals(matchPlayer.getConfirmado()) || matchPlayer.getPlayer() == null) {
                 continue;
@@ -95,12 +98,21 @@ public class MatchPlayerHistoryService {
             MatchTeamSide side = matchPlayer.getTeamSide() != null
                     ? matchPlayer.getTeamSide()
                     : resolveTeamSide(match, matchPlayer.getTeam());
+            if (side == null) {
+                throw new IllegalArgumentException("No se puede cerrar el partido: jugador confirmado sin lado identificable");
+            }
+            eligiblePlayers.add(new HistoryParticipant(matchPlayer, side));
+        }
 
+        // Resolve every eligible participant before writing any history or XP.
+        for (HistoryParticipant participant : eligiblePlayers) {
+            MatchPlayer matchPlayer = participant.matchPlayer();
+            PlayerProfile player = matchPlayer.getPlayer();
+            MatchTeamSide side = participant.side();
             MatchResult result = resolvePlayerResult(side, finalLocal, finalAway);
             int goals = goalsByPlayer.getOrDefault(player.getAtletaUuid(), 0);
             int assists = assistsByPlayer.getOrDefault(player.getAtletaUuid(), 0);
-            int xp = MatchXpCalculator.calculate(matchPlayer, goals, finalLocal, finalAway,
-                    side != null ? side : MatchTeamSide.LOCAL);
+            int xp = MatchXpCalculator.calculate(matchPlayer, goals, finalLocal, finalAway, side);
 
             PlayerHistory history = new PlayerHistory(
                     match,
@@ -142,12 +154,18 @@ public class MatchPlayerHistoryService {
         return localWon ? MatchResult.VICTORIA : MatchResult.DERROTA;
     }
 
+    private record HistoryParticipant(MatchPlayer matchPlayer, MatchTeamSide side) {}
+
     private MatchTeamSide resolveTeamSide(Match match, Team team) {
+        // A shared club does not identify the side in an internal match.
+        if (match.getMatchType() == MatchType.INTERNAL || team.getId() == null) {
+            return null;
+        }
         return matchTeamRepository.findLocalTeamByMatch(match)
-                .filter(localTeam -> localTeam.getTeam() != null && localTeam.getTeam().getId().equals(team.getId()))
+                .filter(localTeam -> localTeam.getTeam() != null && team.getId().equals(localTeam.getTeam().getId()))
                 .map(localTeam -> MatchTeamSide.LOCAL)
                 .or(() -> matchTeamRepository.findVisitingTeamByMatch(match)
-                        .filter(awayTeam -> awayTeam.getTeam() != null && awayTeam.getTeam().getId().equals(team.getId()))
+                        .filter(awayTeam -> awayTeam.getTeam() != null && team.getId().equals(awayTeam.getTeam().getId()))
                         .map(awayTeam -> MatchTeamSide.VISITA))
                 .orElse(null);
     }

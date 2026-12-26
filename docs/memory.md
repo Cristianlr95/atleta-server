@@ -1,5 +1,71 @@
 # Memoria Viva del Backend Atleta
 
+## SEC-01 y SEC-02 · Integración en beta local · 24/11/2026
+
+- SEC-01 (`879548c`) y SEC-02 (`41df371`) se integraron sobre beta `3d3e71d`, con CAP-03A y CAP-03B. La resolución conservó las pruebas de capitanía y la limpieza de los datos de prueba de ambos desarrollos.
+- `mvnw.cmd -B clean test` con selección de 23 clases en PostgreSQL 18.1 desechable: 253 pruebas aprobadas, cero fallos, errores u omisiones. Incluye revocación y renovación concurrente, incorporación a partidos, cierre, MVP e historial, permisos de equipos y migraciones de capitanía. Sin push ni despliegue.
+
+## CAP-03B · Edición del nombre por el capitán vigente · 23/11/2026
+
+- Base local `1b3f82d` (CAP-03A), descendiente de beta `adcdfa8`. SEC-01 y SEC-02 siguen en sus ramas independientes.
+- `PATCH /api/v1/teams/{teamId}` recibe un JSON con `nombre` como único campo editable. Devuelve `200` con `TeamResponse`, `400` para formato inválido, `401` sin sesión, `403` sin capitanía, `404` si el equipo no existe o está archivado y `409` por nombre en conflicto. El actor sale del JWT. Un nombre omitido deja la petición sin edición, un nulo intenta borrar un campo obligatorio y un vacío carece de contenido. Los tres devuelven `400`.
+- Se recortan espacios Unicode externos y se conserva Unicode y espacio interno. El límite es de 100 unidades UTF-16 como en la validación existente. El nombre actual normalizado es una operación sin escritura. La unicidad exacta global sigue aplicando a equipos archivados. El bloqueo del equipo coordina las escrituras del mismo equipo y la restricción SQL arbitra el conflicto entre equipos distintos.
+- `logoUrl` y `anioFundacion` son datos administrativos existentes y quedan fuera del PATCH. No existe descripción en el modelo ni en las migraciones. Agregarla o ampliar los campos de edición requiere definir reglas propias. El identificador, creador y fecha de creación se preservan. Versión y actualización quedan a cargo de JPA, y archivado, membresías y relaciones deportivas se gestionan en sus flujos propios.
+- RED registró tres fallos HTTP por ausencia del PATCH y cinco casos unitarios que no pasaban con el DTO y el método aún sin implementar. En PostgreSQL 18.1 sobre base nueva se aprobaron 172 pruebas y `clean package`, sin fallos ni omisiones. La regresión cubre JWT, campos protegidos, Unicode, duplicados, carreras con transferencia o archivado y preservación de registros deportivos.
+- La suite completa en H2 dejó 812 pruebas aprobadas, sin fallos y con 5 omisiones dependientes de PostgreSQL. Las verificaciones se hicieron sin tocar beta.
+- Próxima tarea, CAP-03C. Integrar en Angular los controles de archivado de CAP-03A y de edición del nombre de CAP-03B según la capitanía vigente de cada equipo. Actualizar el permiso después de una transferencia y ante un `403`.
+
+## CAP-03A · Archivado manual por el capitán vigente · 23/11/2026
+
+- Base de beta `adcdfa8`, con CAP-03 y CAP-05. Los commits locales SEC-01 y SEC-02 quedan en sus ramas. `DELETE /api/v1/teams/{teamId}?actorUuid=...` conserva el parámetro y exige que coincida con el JWT. El servicio bloquea el equipo y autoriza por membresía activa `CAPITAN`.
+- El capitán activo recibe `204`, incluido un reintento sobre el equipo ya archivado. La autorización se comprueba antes del reintento. El equipo inexistente devuelve `404`, la ausencia de sesión `401` y un actor autenticado sin el cargo `403`.
+- La transferencia conserva las invitaciones pendientes. El archivado conserva el historial deportivo y mantiene la limpieza existente de invitaciones de equipo y de partido. El archivado por baja de cuenta conserva su regla.
+- En PostgreSQL 18.1 aislado, RED dio tres fallos esperados de cinco casos. GREEN pasó 157 pruebas, sin fallos ni omisiones, y generó el JAR con `clean package`. Se verificaron la matriz con JWT firmado, la concurrencia y el rollback del archivado. La regresión completa H2 pasó 798 pruebas con 4 omisiones dependientes de PostgreSQL.
+- CAP-03C debe actualizar el botón y la validación en Perfil (`profile-teams` y `PlayerProfilePage.onDeleteTeam`), Social (`TeamsPanelComponent` y `SocialFacadeService.createdTeams`), y la variante de Inicio que reutiliza el panel de equipos. Los controles deben consultar el cargo por equipo, actualizarse tras la transferencia y recuperar el estado ante un `403`.
+
+## SEC-01 · Revocación de sesiones al eliminar una cuenta · 23/11/2026
+
+- Base `adcdfa8`. En PostgreSQL 18.1, después de una baja confirmada, el JWT anterior aún permitía la lectura y el archivado como fundador, y el refresh anterior emitía credenciales nuevas.
+- La corrección local revoca todas las sesiones en la transacción de baja. La emisión y renovación bloquean la misma fila de atleta antes de operar sobre sesiones. El validador comprueba cuenta activa incluso con JWT antiguos sin `sid`.
+- La reproducción dio cuatro fallos esperados de seis casos sobre el código base. La regresión final pasó 72 pruebas en PostgreSQL, incluidos dos accesos revocados, baja denegada con `409`, rollback, integridad de equipos y ambos órdenes de concurrencia entre baja y refresh.
+- El empaquetado limpio con el perfil de pruebas terminó con 791 pruebas aprobadas y 4 omitidas, sin fallos. `git diff --check` pasó.
+
+## SEC-02 · Capitanía en la incorporación a partidos · 23/11/2026
+
+- Base `adcdfa8`. Una prueba unitaria con repositorio simulado confirmó que la autoinscripción entregaba a persistencia el rol `CAPITAN` del DTO. El alcance de esta autorización es la participación del partido, independiente de la membresía del equipo.
+- La autoinscripción conserva el contrato y normaliza `CAPITAN` a `JUGADOR`. Se mantienen `DT` y los caminos de asignación del creador en el servidor. Se toma el bloqueo del partido antes de comprobar duplicados y cupos.
+- Los cargos ya persistidos se conservan. La revisión de su procedencia, las reglas de asignación a un capitán distinto del creador y la discrepancia `role`/ `rol` de Angular quedan fuera de este cambio.
+- PostgreSQL 18.1 local: 88 pruebas aprobadas, sin fallos ni omisiones, y empaquetado correcto. Se verificaron JWT firmado, rechazo anónimo, rol persistido, alta concurrente, cierre e historial.
+- Verificación final con `clean package` en PostgreSQL 18.1 aislado: 317 pruebas aprobadas, sin fallos ni omisiones. Incluye cierre, concurrencia, MVP, estadísticas, ratings e historial. El contrato HTTP exige `rol`, devuelve `rol` y mantiene la posición solicitada para los tres roles de entrada. Un cuerpo que solo envía `role` recibe `400`. En la revisión Angular auditada, `joinMatch` se usa únicamente en una prueba de contrato; el flujo de invitaciones usa otro endpoint.
+
+## CAP-06 · QA con sesión autenticada · 21/11/2026
+
+- Bases de beta verificadas en GitHub: backend `64b92f8` y frontend `7033ffd`. La prueba local inicia sesión con tres cuentas sintéticas en `/api/v1/athletes/login` y usa los JWT firmados emitidos por Atleta a través de los filtros de seguridad de MockMvc.
+- El caso pasó en H2 y PostgreSQL 18.1. Comprueba el rechazo sin token, la transferencia del fundador al sucesor, los permisos de invitación antes y después del cambio, la expulsión, el abandono y el registro del actor en V030.
+- CI ejecuta `CaptainMigrationPostgresTest` contra su servicio PostgreSQL desechable. El nuevo caso parte de V029 con un capitán, un jugador y dos DT (uno inactivo), aplica V030 y V031 y comprueba que se conservan los roles y estados, se marca a ambos DT y el historial de transferencias empieza vacío. Pasaron los siete casos de migración y el recorrido JWT en PostgreSQL 18.1.
+- La página pública de Cloudflare respondió HTTP 200 y sirvió los módulos de Plantel y Ajustes con abandono, función de DT y el aviso al eliminar una cuenta. Render devolvió HTTP 200 y `UP` en salud y readiness tras el primer intento agotado. Estas respuestas públicas no identifican el SHA desplegado ni comprueban el estado de Flyway en Neon. GitHub Actions de frontend pasó y el de backend seguía ejecutándose.
+- Quedan pendientes la verificación de la revisión desplegada y Flyway en Neon, la QA autenticada en beta y la revisión visual en navegador y teléfono.
+
+## CAP-05 · Abandono, auditoría de transferencias y función de DT · 21/11/2026
+
+- `DELETE /api/v1/teams/{teamId}/members/me` desactiva la membresía del actor autenticado. El capitán recibe `409` hasta transferir la capitanía. El historial deportivo se conserva.
+- V030 añade `team_captain_transfers`. La transferencia y su registro se confirman en la misma transacción.
+- Decisión del usuario: al ceder el cargo, el ex-capitán pasa a `JUGADOR` y conserva su función de DT si la tenía. El listado activo devuelve ambas cosas con `rol` y `esDt`. La protección de DT frente a la expulsión sigue aplicando con ambos valores.
+- V031 añade la función independiente y marca las membresías existentes con rol `DT`. Las migraciones se entregan juntas para aplicar V030 antes de V031. La validación integral de beta queda pendiente.
+- Pasaron 62 pruebas dirigidas del paquete en PostgreSQL 18.1.
+
+## CAP-05 · Anonimización de una cuenta con capitanía · 21/11/2026
+
+- Decisión confirmada por el usuario: transferir la capitanía antes de eliminar la cuenta si existe otro integrante activo con cuenta disponible. En un equipo sin otro integrante disponible, el borrado archiva el equipo en la misma transacción. Una membresía de una cuenta ya anonimizada sigue en el historial.
+- `DELETE /api/v1/athletes/{atletaUuid}` devuelve `409 CAPTAIN_TRANSFER_REQUIRED` antes de archivar o anonimizar si queda una capitanía que transferir. Alta, transferencia y borrado coordinan el acceso a la cuenta. La aceptación de invitaciones y el archivado coordinan los cambios de plantel mediante el bloqueo de equipo.
+- Pasaron 37 pruebas dirigidas en H2 y 62 contra PostgreSQL 18.1, incluidos los casos de varios equipos y de concurrencia.
+
+## CAP-05 · Archivado concurrente de equipo · 21/11/2026
+
+- Base local `f70cf81`. El archivado toma el mismo bloqueo de fila que la transferencia de capitanía y los cambios de membresía, antes de comprobar el estado del equipo y limpiar las invitaciones. Si una invitación se confirma primero, el archivado la limpia. Si el archivado se confirma primero, una nueva transferencia o invitación se rechaza al comprobar el estado bajo el bloqueo.
+- El fundador conserva el permiso de archivar incluso después de transferir la capitanía. El cambio queda preparado para revisión local.
+- Pasaron 21 pruebas dirigidas en H2 y 23 en PostgreSQL 18.1, incluidos los dos órdenes entre archivado e invitación y el rechazo de una transferencia que espera al archivado.
+
 ## CAP-02 · Protección local preparada para revisión · 20/11/2026
 
 Base `3aa2785`. El [inventario de lectura](../scripts/inventory-team-captains.sql) incluye los equipos archivados con más de una membresía de capitán activa. En `atleta_dev`, PostgreSQL 18.1 en V028, los 8 equipos activos tienen un capitán. Hay 0 equipos activos sin capitán, 0 activos con duplicados y 0 archivados con duplicados. El inventario manual de Neon beta (production / neondb) informó 0 activos sin capitán, 0 activos con duplicados y 0 archivados con duplicados.

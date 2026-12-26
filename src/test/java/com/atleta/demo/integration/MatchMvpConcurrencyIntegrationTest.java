@@ -96,6 +96,7 @@ class MatchMvpConcurrencyIntegrationTest {
         match.setModalidad(MatchMode.CINCO_VS_CINCO);
         match.setFechaHoraProgramada(LocalDateTime.now().minusHours(2));
         match.setEstado(MatchStatus.FINALIZADO);
+        match.setValidationStatus(MatchValidationStatus.VALID);
         match.setFinalizedAt(LocalDateTime.now().minusMinutes(5));
         entities.persist(match);
         for (PlayerProfile profile : players) {
