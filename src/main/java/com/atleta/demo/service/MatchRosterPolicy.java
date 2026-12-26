@@ -2,10 +2,12 @@ package com.atleta.demo.service;
 
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.MatchPlayer;
+import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.enums.GenderType;
 import com.atleta.demo.enums.MatchGenderCategory;
 import com.atleta.demo.enums.MatchMode;
 import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchType;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -32,6 +34,30 @@ public class MatchRosterPolicy {
 
         if (match.getStartedAt() != null || match.getEstado() == MatchStatus.INICIADO) {
             throw new IllegalArgumentException("Los equipos se bloquean al comenzar el partido");
+        }
+    }
+
+    public void validateExternalMembershipAssignments(
+            Match match, List<MatchPlayer> players, Set<UUID> homeSet, Set<UUID> awaySet) {
+        if (match.getMatchType() == MatchType.INTERNAL || match.getMatchTeams() == null) {
+            return;
+        }
+        MatchTeam home = match.getMatchTeams().stream()
+                .filter(team -> Boolean.TRUE.equals(team.getEsLocal())).findFirst().orElse(null);
+        MatchTeam away = match.getMatchTeams().stream()
+                .filter(team -> Boolean.FALSE.equals(team.getEsLocal())).findFirst().orElse(null);
+        if (home == null || away == null || home.getTeam() == null || away.getTeam() == null
+                || home.getTeam().getId() == null || away.getTeam().getId() == null
+                || home.getTeam().getId().equals(away.getTeam().getId())) {
+            return;
+        }
+        for (MatchPlayer row : players) {
+            UUID id = row.getPlayer().getAtletaUuid();
+            Long expectedTeam = homeSet.contains(id) ? home.getTeam().getId()
+                    : awaySet.contains(id) ? away.getTeam().getId() : null;
+            if (expectedTeam != null && (row.getTeam() == null || !expectedTeam.equals(row.getTeam().getId()))) {
+                throw new IllegalArgumentException("Los planteles de los clubes definen local y visita");
+            }
         }
     }
 

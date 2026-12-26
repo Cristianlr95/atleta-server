@@ -143,6 +143,7 @@ public class MatchMvpService {
             candidates.add(candidate);
         }
         response.setCandidates(candidates);
+        response.setTotalRecordedVotes(votes.stream().map(vote -> vote.getVoter().getAtletaUuid()).distinct().count());
 
         Map<UUID, Long> tally = new HashMap<>();
         for (MatchMvpVote vote : votes) {
@@ -163,7 +164,8 @@ public class MatchMvpService {
             tallyItems.add(item);
         }
         tallyItems.sort(Comparator.comparingLong(MatchMvpResponse.MvpTallyItemResponse::getVotes).reversed());
-        response.setTally(tallyItems);
+        // Do not reveal the live ranking (including through direct API calls).
+        response.setTally(response.isOpen() ? List.of() : tallyItems);
 
         if (match.getMvpUser() != null) {
             response.setWinnerUserId(match.getMvpUser().getAtletaUuid());
