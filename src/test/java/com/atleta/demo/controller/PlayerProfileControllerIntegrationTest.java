@@ -123,6 +123,70 @@ public class PlayerProfileControllerIntegrationTest {
     }
 
     @Test
+    void normalizedAliasWritesRejectNewCollisionsAndPreserveOwnProfileEdits() throws Exception {
+        CreatePlayerProfileRequest ownerRequest = new CreatePlayerProfileRequest();
+        ownerRequest.setAlias("  QA3 Racer  ");
+        mockMvc.perform(post("/api/v1/player-profiles")
+                .with(jwtFor(testAthleteUuid))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(ownerRequest)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.alias").value("QA3 Racer"));
+
+        // The current owner is not a conflicting account, including case-only edits.
+        UpdatePlayerProfileRequest ownCaseEdit = new UpdatePlayerProfileRequest();
+        ownCaseEdit.setAlias("qa3 racer");
+        mockMvc.perform(put("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(ownCaseEdit)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alias").value("qa3 racer"));
+
+        Athlete other = athleteRepository.saveAndFlush(new Athlete("qa3-other-profile@example.test",
+                "hashedpassword", "Other QA3", GenderType.MASCULINO));
+        playerProfileRepository.saveAndFlush(new PlayerProfile(other, "Other alias QA3"));
+
+        Athlete legacy = athleteRepository.saveAndFlush(new Athlete("qa3-legacy-profile@example.test",
+                "hashedpassword", "Legacy QA3", GenderType.MASCULINO));
+        // Deliberately bypass validation to model existing ambiguous rows.
+        playerProfileRepository.saveAndFlush(new PlayerProfile(legacy, " QA3 RACER "));
+
+        UpdatePlayerProfileRequest sameAlias = new UpdatePlayerProfileRequest();
+        sameAlias.setAlias("  qa3 racer  ");
+        sameAlias.setNombre("Nombre actualizado QA3");
+        mockMvc.perform(put("/api/v1/player-profiles/{atletaUuid}", testAthleteUuid)
+                .with(jwtFor(testAthleteUuid))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(sameAlias)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nombre").value("Nombre actualizado QA3"))
+                .andExpect(jsonPath("$.alias").value("qa3 racer"));
+
+        Athlete newcomer = athleteRepository.saveAndFlush(new Athlete("qa3-new-profile@example.test",
+                "hashedpassword", "New QA3", GenderType.MASCULINO));
+        CreatePlayerProfileRequest duplicate = new CreatePlayerProfileRequest();
+        duplicate.setAlias("  Qa3 Racer  ");
+        mockMvc.perform(post("/api/v1/player-profiles")
+                .with(jwtFor(newcomer.getAtletaUuid()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(duplicate)))
+                .andExpect(status().isConflict());
+
+        UpdatePlayerProfileRequest conflictingUpdate = new UpdatePlayerProfileRequest();
+        conflictingUpdate.setAlias("QA3 RACER");
+        mockMvc.perform(put("/api/v1/player-profiles/{atletaUuid}", other.getAtletaUuid())
+                .with(jwtFor(other.getAtletaUuid()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(conflictingUpdate)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/player-profiles/{atletaUuid}", other.getAtletaUuid())
+                .with(jwtFor(other.getAtletaUuid())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alias").value("Other alias QA3"));
+    }
+
+    @Test
     void testCreatePlayerProfile_AthleteNotFound() throws Exception {
         // Given - Non-existent athlete UUID
         UUID missingAthleteUuid = UUID.randomUUID();

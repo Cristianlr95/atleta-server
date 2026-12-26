@@ -258,6 +258,49 @@ class RatingServiceTest {
                 rows.stream().map(row -> row.getPlayerProfileId()).toList());
     }
 
+    @Test
+    void roleSnapshotCountsEligibleViewerBeyondMaximumLimitAndExcludesNoRoleHistory() {
+        var players = java.util.stream.IntStream.rangeClosed(1, 221)
+                .mapToObj(i -> rankingPlayer(new UUID(0L, i).toString(), String.format("Player%03d", i)))
+                .toList();
+        var ratings = players.stream().map(p -> rankingRating(p, RoleType.ATAQUE, 80, 1)).toList();
+        var ids = players.stream().map(PlayerProfile::getAtletaUuid).toList();
+        var played = new RankingStatsService.Goals(0L, 0L, 0L, 0L,
+                List.of(), List.of(), 1L, 1L, 0L, 0L, 1L, 1L, 0L, 0L);
+        var eligible = ids.subList(0, 220).stream().collect(java.util.stream.Collectors.toMap(id -> id, id -> played));
+        when(playerRatingRepository.findByRoleType(RoleType.ATAQUE)).thenReturn(ratings);
+        when(rankingGoalsService.calculate(ids, null, RoleType.ATAQUE)).thenReturn(eligible);
+        var snapshot = ratingService.getLeaderboardSnapshot(RoleType.ATAQUE, 500, ids.get(219));
+        assertEquals(200, snapshot.entries().size());
+        assertEquals(220, snapshot.position().rank());
+        assertEquals(220, snapshot.position().totalEligible());
+        assertEquals(0, BigDecimal.valueOf(80).compareTo(snapshot.position().score()));
+        var unranked = ratingService.getLeaderboardSnapshot(RoleType.ATAQUE, null, ids.get(220));
+        assertEquals(50, unranked.entries().size());
+        assertEquals(null, unranked.position().rank());
+        assertEquals(220, unranked.position().totalEligible());
+        assertEquals("NO_ELIGIBLE_ROLE_HISTORY", unranked.position().unrankedReason());
+    }
+
+    @Test
+    void globalSnapshotReportsViewerBeyondDefaultLimitUsingCanonicalTieOrder() {
+        var players = java.util.stream.IntStream.rangeClosed(1, 55)
+                .mapToObj(i -> rankingPlayer(new UUID(0L, i).toString(), String.format("Player%03d", i)))
+                .toList();
+        var ratings = players.stream().map(p -> rankingRating(p, RoleType.ATAQUE, 80, 1)).toList();
+        var ids = players.stream().map(PlayerProfile::getAtletaUuid).toList();
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(ratings);
+        when(playerRatingRepository.findByPlayerProfileIds(ids)).thenReturn(ratings);
+        var snapshot = ratingService.getLeaderboardSnapshot(null, null, ids.get(54));
+        assertEquals(50, snapshot.entries().size());
+        assertEquals(55, snapshot.position().rank());
+        assertEquals(55, snapshot.position().totalEligible());
+        assertEquals(new BigDecimal("80.00"), snapshot.position().score());
+        var unranked = ratingService.getLeaderboardSnapshot(null, null, UUID.randomUUID());
+        assertEquals(null, unranked.position().rank());
+        assertEquals("NO_ELIGIBLE_GLOBAL_HISTORY", unranked.position().unrankedReason());
+    }
+
     private PlayerProfile rankingPlayer(String uuid, String alias) {
         PlayerProfile player = new PlayerProfile();
         player.setAtletaUuid(UUID.fromString(uuid));

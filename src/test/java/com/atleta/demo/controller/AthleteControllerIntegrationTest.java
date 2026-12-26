@@ -5,6 +5,11 @@ import com.atleta.demo.dto.request.CreateAthleteRequest;
 import com.atleta.demo.dto.request.LoginRequest;
 import com.atleta.demo.dto.request.UpdateAthleteRequest;
 import com.atleta.demo.enums.GenderType;
+import com.atleta.demo.entity.Athlete;
+import com.atleta.demo.entity.PlayerProfile;
+import com.atleta.demo.repository.AthleteRepository;
+import com.atleta.demo.repository.PlayerProfileRepository;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +58,15 @@ public class AthleteControllerIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private AthleteRepository athleteRepository;
+
+    @Autowired
+    private PlayerProfileRepository playerProfileRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
 
     private MockMvc mockMvc;
 
@@ -180,6 +194,70 @@ public class AthleteControllerIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(loginRequest)))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void loginWithUniqueAliasAndEmailResolvesSameAccountAndRejectsUnsafeAliases() throws Exception {
+        String password = "qa3-password-123";
+        Athlete first = loginFixture("qa3-first@example.test", password, "  Potro QA3  ");
+        loginAs(" QA3-FIRST@EXAMPLE.TEST ", password, 200, first.getAtletaUuid());
+        loginAs("  pOtRo qa3  ", password, 200, first.getAtletaUuid());
+
+        // Unknown, incorrect, and ambiguous aliases have the same outward response.
+        loginAs("Potro QA3", "wrong-password", 401, null);
+        loginAs("unknown-qa3-alias", password, 401, null);
+        loginFixture("qa3-second@example.test", password, "potro qa3");
+        loginAs("Potro QA3", password, 401, null);
+        loginAs("qa3-first@example.test", password, 200, first.getAtletaUuid());
+
+        // An alias containing '@' cannot shadow another account's email.
+        loginFixture("qa3-shadow@example.test", password, "qa3-first@example.test");
+        loginAs("qa3-first@example.test", password, 200, first.getAtletaUuid());
+        loginFixture("qa3-email-shaped@example.test", password, "missing-qa3@example.test");
+        loginAs("missing-qa3@example.test", password, 401, null);
+
+        Athlete deleted = loginFixture("qa3-deleted@example.test", password, "Deleted QA3");
+        deleted.setDeletedAt(LocalDateTime.now());
+        athleteRepository.saveAndFlush(deleted);
+        loginAs("Deleted QA3", password, 401, null);
+        loginAs("qa3-deleted@example.test", password, 401, null);
+
+        loginFixture("qa3-oauth@example.test", null, "OAuth QA3");
+        loginAs("OAuth QA3", password, 401, null);
+        loginAs("qa3-oauth@example.test", password, 401, null);
+
+        String boundary = "a".repeat(64) + "@" + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61);
+        Athlete longEmail = loginFixture(boundary, password, "Long Email QA3");
+        loginAs("  " + boundary + "  ", password, 200, longEmail.getAtletaUuid());
+
+        mockMvc.perform(post("/api/v1/athletes/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest("Potro QA3", "x".repeat(1001)))))
+                .andExpect(status().isBadRequest());
+    }
+
+    private Athlete loginFixture(String email, String password, String alias) {
+        Athlete athlete = new Athlete(email, password == null ? null : passwordEncoder.encode(password),
+                "QA3 synthetic account", GenderType.MASCULINO);
+        if (password == null) {
+            athlete.setAuthProvider("GOOGLE");
+        }
+        Athlete saved = athleteRepository.saveAndFlush(athlete);
+        playerProfileRepository.saveAndFlush(new PlayerProfile(saved, alias));
+        return saved;
+    }
+
+    private void loginAs(String identifier, String password, int expectedStatus, UUID expectedUuid) throws Exception {
+        var response = mockMvc.perform(post("/api/v1/athletes/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest(identifier, password))))
+                .andExpect(status().is(expectedStatus));
+        if (expectedUuid != null) {
+            response.andExpect(jsonPath("$.atletaUuid").value(expectedUuid.toString()))
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty());
+        } else {
+            response.andExpect(content().string(""));
+        }
     }
 
     @Test

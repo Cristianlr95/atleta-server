@@ -3,6 +3,7 @@ package com.atleta.demo.controller;
 import com.atleta.demo.dto.request.UpdatePlayerRatingsRequest;
 import com.atleta.demo.dto.request.UpdateRotativeGoalkeeperRequest;
 import com.atleta.demo.dto.response.LeaderboardEntryResponse;
+import com.atleta.demo.dto.response.LeaderboardSnapshotResponse;
 import com.atleta.demo.dto.response.PlayerOverallStatsResponse;
 import com.atleta.demo.dto.response.PlayerRatingResponse;
 import com.atleta.demo.dto.response.RatingHistoryResponse;
@@ -593,6 +594,16 @@ public class RatingController {
             @RequestParam(required = false) RoleType roleType,
             @RequestParam(required = false) Integer limit) {
         return ResponseEntity.ok(ratingService.getLeaderboard(roleType, limit));
+    }
+
+    @GetMapping(value = "/leaderboard", params = "includePosition=true")
+    @Operation(summary = "Ranking y posición del usuario autenticado")
+    public ResponseEntity<LeaderboardSnapshotResponse> getLeaderboardSnapshot(
+            @RequestParam(required = false) RoleType roleType,
+            @RequestParam(required = false) Integer limit,
+            @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(ratingService.getLeaderboardSnapshot(
+                roleType, limit, AuthenticatedUserUtils.currentUserUuid(jwt)));
     }
 
     private void requireOnlyAuthenticatedPlayerPerformances(Jwt jwt, UpdatePlayerRatingsRequest request) {
