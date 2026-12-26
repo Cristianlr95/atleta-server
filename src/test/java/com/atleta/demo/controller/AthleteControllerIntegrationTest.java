@@ -225,6 +225,15 @@ public class AthleteControllerIntegrationTest {
         loginFixture("qa3-oauth@example.test", null, "OAuth QA3");
         loginAs("OAuth QA3", password, 401, null);
         loginAs("qa3-oauth@example.test", password, 401, null);
+
+        String boundary = "a".repeat(64) + "@" + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61);
+        Athlete longEmail = loginFixture(boundary, password, "Long Email QA3");
+        loginAs("  " + boundary + "  ", password, 200, longEmail.getAtletaUuid());
+
+        mockMvc.perform(post("/api/v1/athletes/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest("Potro QA3", "x".repeat(1001)))))
+                .andExpect(status().isBadRequest());
     }
 
     private Athlete loginFixture(String email, String password, String alias) {

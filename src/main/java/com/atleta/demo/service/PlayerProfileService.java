@@ -12,6 +12,7 @@ import com.atleta.demo.entity.*;
 import com.atleta.demo.repository.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -95,16 +96,16 @@ public class PlayerProfileService {
             throw new IllegalArgumentException("El atleta ya tiene un perfil de jugador");
         }
 
-        // Requisito 2.3: Verificar que el alias sea único si se proporciona
-        if (request.getAlias() != null && !request.getAlias().trim().isEmpty()) {
-            if (playerProfileRepository.existsByAlias(request.getAlias().trim())) {
-                throw new IllegalArgumentException("Ya existe un jugador con el alias: " + request.getAlias());
-            }
+        // Use the same normalized lookup as login to prevent new sequential collisions.
+        String alias = request.getAlias() == null ? null : request.getAlias().trim();
+        if (alias != null && alias.isEmpty()) {
+            alias = null;
         }
+        requireAvailableLoginAlias(athlete.getAtletaUuid(), null, alias);
 
         // Crear nuevo perfil
         // Requisito 2.2: Trust score inicial de 100 (se asigna automáticamente en la entidad)
-        PlayerProfile playerProfile = new PlayerProfile(athlete, request.getAlias());
+        PlayerProfile playerProfile = new PlayerProfile(athlete, alias);
 
         // Guardar en base de datos
         PlayerProfile savedProfile = playerProfileRepository.save(playerProfile);
@@ -159,9 +160,7 @@ public class PlayerProfileService {
         // Requisito 2.3: Verificar que el alias sea único
         if (newAlias != null && !newAlias.trim().isEmpty()) {
             String trimmedAlias = newAlias.trim();
-            if (!trimmedAlias.equals(profile.getAlias()) && playerProfileRepository.existsByAlias(trimmedAlias)) {
-                throw new IllegalArgumentException("Ya existe un jugador con el alias: " + trimmedAlias);
-            }
+            requireAvailableLoginAlias(atletaUuid, profile.getAlias(), trimmedAlias);
             profile.setAlias(trimmedAlias);
         } else {
             profile.setAlias(null);
@@ -172,6 +171,20 @@ public class PlayerProfileService {
         logger.info("Alias actualizado exitosamente para jugador: {}", atletaUuid);
 
         return convertToResponse(updatedProfile);
+    }
+
+    private void requireAvailableLoginAlias(UUID ownerId, String previousAlias, String proposedAlias) {
+        // Preserve no-op updates to existing data (even historical ambiguous data).
+        if (proposedAlias == null || (previousAlias != null && proposedAlias.equals(previousAlias.trim()))) {
+            return;
+        }
+        List<Athlete> matches = playerProfileRepository.findActiveAthletesForLoginAlias(
+                proposedAlias, PageRequest.of(0, 2));
+        boolean otherOwner = matches.stream().anyMatch(athlete -> !ownerId.equals(athlete.getAtletaUuid()));
+        // Retain the existing exact-match restriction for non-active profiles, too.
+        if (otherOwner || (matches.isEmpty() && playerProfileRepository.existsByAlias(proposedAlias))) {
+            throw new IllegalArgumentException("Ya existe un jugador con el alias: " + proposedAlias);
+        }
     }
 
     public PlayerProfileResponse updateProfile(UUID atletaUuid, UpdatePlayerProfileRequest request) {
@@ -192,9 +205,7 @@ public class PlayerProfileService {
             if (normalizedAlias.isEmpty()) {
                 throw new IllegalArgumentException("El alias no puede estar vacio");
             }
-            if (!normalizedAlias.equals(profile.getAlias()) && playerProfileRepository.existsByAlias(normalizedAlias)) {
-                throw new IllegalArgumentException("Ya existe un jugador con el alias: " + normalizedAlias);
-            }
+            requireAvailableLoginAlias(atletaUuid, profile.getAlias(), normalizedAlias);
         }
 
         List<Long> positionIds = request.getPositionIds();

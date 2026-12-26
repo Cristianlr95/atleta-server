@@ -14,13 +14,14 @@ public class LoginRequest {
      * el nombre JSON histórico `email` para los clientes existentes.
      */
     @NotBlank(message = "El identificador es obligatorio")
-    @Size(max = 255, message = "El identificador no puede exceder 255 caracteres")
+    @Size(max = 1024, message = "El identificador no es válido")
     private String email;
 
     /**
      * Contraseña del atleta
      */
     @NotBlank(message = "La contraseña es obligatoria")
+    @Size(max = 1000, message = "La contraseña no es válida")
     private String password;
 
     // Constructors

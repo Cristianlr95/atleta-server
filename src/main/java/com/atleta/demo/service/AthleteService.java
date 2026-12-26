@@ -145,7 +145,7 @@ public class AthleteService {
             return Optional.empty();
         }
         String value = identifier.strip();
-        if (value.isEmpty() || value.length() > 255) {
+        if (value.isEmpty() || value.codePointCount(0, value.length()) > 255) {
             return Optional.empty();
         }
 
@@ -159,7 +159,7 @@ public class AthleteService {
                     : athleteRepository.findByEmail(canonicalEmail);
         }
 
-        if (value.length() > 50) {
+        if (value.codePointCount(0, value.length()) > 50) {
             return Optional.empty();
         }
         List<Athlete> matches = playerProfileRepository.findActiveAthletesForLoginAlias(
