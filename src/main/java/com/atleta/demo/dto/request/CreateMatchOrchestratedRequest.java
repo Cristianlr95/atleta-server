@@ -19,6 +19,10 @@ public class CreateMatchOrchestratedRequest {
     @NotNull(message = "targetUuids es obligatorio")
     private List<UUID> targetUuids = new ArrayList<>();
 
+    // Explicit rival roster for external matches. Optional for legacy clients.
+    private Long awayTeamId;
+    private List<UUID> awayTargetUuids = new ArrayList<>();
+
     private String invitationMessage;
 
     public CreateMatchRequest getMatch() {
@@ -44,6 +48,12 @@ public class CreateMatchOrchestratedRequest {
     public void setTargetUuids(List<UUID> targetUuids) {
         this.targetUuids = targetUuids;
     }
+
+    public Long getAwayTeamId() { return awayTeamId; }
+    public void setAwayTeamId(Long awayTeamId) { this.awayTeamId = awayTeamId; }
+
+    public List<UUID> getAwayTargetUuids() { return awayTargetUuids; }
+    public void setAwayTargetUuids(List<UUID> awayTargetUuids) { this.awayTargetUuids = awayTargetUuids; }
 
     public String getInvitationMessage() {
         return invitationMessage;

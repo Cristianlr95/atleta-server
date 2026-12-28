@@ -8,6 +8,7 @@ import com.atleta.demo.dto.response.SocialRequestResponse;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchRepository;
 import com.atleta.demo.repository.PlayerProfileRepository;
 import com.atleta.demo.repository.TeamMemberRepository;
@@ -16,6 +17,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
@@ -74,9 +76,38 @@ public class OrchestratedMatchCreationService {
         LinkedHashSet<UUID> distinctTargets = new LinkedHashSet<>(request.getTargetUuids());
         distinctTargets.remove(null);
         distinctTargets.remove(actorUuid);
-        long existingTargets = playerProfileRepository.findAllById(distinctTargets).size();
-        if (existingTargets != distinctTargets.size()) {
+        LinkedHashSet<UUID> awayTargets = new LinkedHashSet<>(
+                request.getAwayTargetUuids() == null ? List.of() : request.getAwayTargetUuids());
+        if (awayTargets.contains(actorUuid) || awayTargets.contains(null) ||
+                awayTargets.stream().anyMatch(distinctTargets::contains)) {
+            throw new IllegalArgumentException("Los convocados de local y visita deben ser distintos");
+        }
+        Team rival = null;
+        if (request.getAwayTeamId() != null) {
+            if (request.getMatch().getMatchType() == MatchType.INTERNAL ||
+                    request.getAwayTeamId().equals(team.getId())) {
+                throw new IllegalArgumentException("El equipo rival debe ser distinto y el partido externo");
+            }
+            rival = teamRepository.findById(request.getAwayTeamId())
+                    .filter(candidate -> !Boolean.TRUE.equals(candidate.getArchived()))
+                    .orElseThrow(() -> new IllegalArgumentException("Equipo rival no encontrado"));
+        } else if (!awayTargets.isEmpty()) {
+            throw new IllegalArgumentException("Selecciona un equipo rival para convocar visitantes");
+        }
+
+        LinkedHashSet<UUID> allTargets = new LinkedHashSet<>(distinctTargets);
+        allTargets.addAll(awayTargets);
+        List<PlayerProfile> targetProfiles = playerProfileRepository.findAllById(allTargets);
+        if (targetProfiles.size() != allTargets.size()) {
             throw new IllegalArgumentException("Uno o mas jugadores invitados no existen");
+        }
+        if (rival != null) {
+            for (PlayerProfile player : targetProfiles) {
+                if (awayTargets.contains(player.getAtletaUuid())
+                        && !player.equals(rival.getCreador()) && !teamMemberRepository.isActiveMember(rival, player)) {
+                    throw new IllegalArgumentException("Un convocado visitante no pertenece al equipo rival");
+                }
+            }
         }
 
         request.getMatch().setCreadorUuid(actorUuid);
@@ -88,21 +119,32 @@ public class OrchestratedMatchCreationService {
 
         matchService.addTeamToMatch(created.getId(), team.getId(), true, actorUuid);
 
-        CreateMatchInvitesBatchRequest invitationsRequest = new CreateMatchInvitesBatchRequest();
-        invitationsRequest.setMatchId(created.getId());
-        invitationsRequest.setTeamId(team.getId());
-        invitationsRequest.setRequesterUuid(actorUuid);
-        invitationsRequest.setTargetUuids(List.copyOf(distinctTargets));
-        invitationsRequest.setMessage(request.getInvitationMessage());
-        List<SocialRequestResponse> invitations = distinctTargets.isEmpty()
-                ? List.of()
-                : socialService.createMatchInvitesBatch(invitationsRequest);
+        if (rival != null) {
+            matchService.addTeamToMatch(created.getId(), rival.getId(), false, actorUuid);
+        }
+        List<SocialRequestResponse> invitations = new ArrayList<>();
+        invitations.addAll(inviteRoster(created.getId(), team.getId(), actorUuid, distinctTargets, request.getInvitationMessage()));
+        if (rival != null) {
+            invitations.addAll(inviteRoster(created.getId(), rival.getId(), actorUuid, awayTargets, request.getInvitationMessage()));
+        }
 
         return new OrchestratedMatchCreationResponse(
                 matchService.getMatchById(created.getId()),
                 invitations,
                 false
         );
+    }
+
+    private List<SocialRequestResponse> inviteRoster(Long matchId, Long teamId, UUID actorUuid,
+                                                     LinkedHashSet<UUID> targets, String message) {
+        if (targets.isEmpty()) return List.of();
+        CreateMatchInvitesBatchRequest request = new CreateMatchInvitesBatchRequest();
+        request.setMatchId(matchId);
+        request.setTeamId(teamId);
+        request.setRequesterUuid(actorUuid);
+        request.setTargetUuids(List.copyOf(targets));
+        request.setMessage(message);
+        return socialService.createMatchInvitesBatch(request);
     }
 
     private OrchestratedMatchCreationResponse replay(Match match, UUID actorUuid) {

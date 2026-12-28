@@ -276,6 +276,47 @@ public class MatchControllerIntegrationTest {
         assertThat(matchInviteRepository.count(), is(0L));
     }
 
+    @Test
+    void testCreateMatchOrchestrated_AssignsExplicitRivalAndInvitesByClub() throws Exception {
+        Team rival = new Team();
+        rival.setNombre("QA Rival");
+        rival.setCreador(playerProfileRepository.findById(testPlayerUuid).orElseThrow());
+        rival = teamRepository.saveAndFlush(rival);
+
+        Map<String, Object> payload = new java.util.HashMap<>(orchestratedPayload(List.of()));
+        payload.put("awayTeamId", rival.getId());
+        payload.put("awayTargetUuids", List.of(testPlayerUuid));
+
+        mockMvc.perform(post("/api/v1/matches/orchestrated")
+                        .with(jwtFor(testCreatorUuid))
+                        .header("Idempotency-Key", "create-match-rival-123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.match.matchTeams", hasSize(2)))
+                .andExpect(jsonPath("$.invitations", hasSize(1)))
+                .andExpect(jsonPath("$.invitations[0].targetUuid").value(testPlayerUuid.toString()))
+                .andExpect(jsonPath("$.invitations[0].teamId").value(rival.getId().intValue()));
+
+        assertThat(matchRepository.count(), is(1L));
+        assertThat(matchTeamRepository.count(), is(2L));
+        assertThat(matchInviteRepository.count(), is(1L));
+    }
+
+    @Test
+    void testCreateMatchOrchestrated_RejectsSameRivalOrDuplicateInvitees() throws Exception {
+        Map<String, Object> payload = new java.util.HashMap<>(orchestratedPayload(List.of(testPlayerUuid)));
+        payload.put("awayTeamId", testTeamId);
+        payload.put("awayTargetUuids", List.of(testPlayerUuid));
+        mockMvc.perform(post("/api/v1/matches/orchestrated")
+                        .with(jwtFor(testCreatorUuid))
+                        .header("Idempotency-Key", "create-match-invalid-rival")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isBadRequest());
+        assertThat(matchRepository.count(), is(0L));
+    }
+
     private Map<String, Object> orchestratedPayload(List<UUID> targetUuids) {
         Map<String, Object> match = Map.of(
                 "creadorUuid", testCreatorUuid,

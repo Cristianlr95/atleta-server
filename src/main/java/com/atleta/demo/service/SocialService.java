@@ -449,7 +449,7 @@ public class SocialService {
         if (requestedAcceptance && resolveTeamForInvite(invite) == null) {
             throw new com.atleta.demo.exception.MatchTeamRequiredException();
         }
-        boolean hasRosterSlot = requestedAcceptance && hasRosterSlot(match);
+        boolean hasRosterSlot = requestedAcceptance && hasRosterSlot(match, invite);
         boolean accepted = requestedAcceptance && hasRosterSlot;
 
         invite.setStatus(!requestedAcceptance
@@ -500,6 +500,8 @@ public class SocialService {
                 continue;
             }
 
+            if (!hasRosterSlot(match, waitlisted)) continue;
+
             waitlisted.setStatus(RequestStatus.ACEPTADA);
             waitlisted.setRespondedAt(LocalDateTime.now());
             MatchInvite promoted = matchInviteRepository.save(waitlisted);
@@ -527,6 +529,14 @@ public class SocialService {
      * The match row is pessimistically locked by the caller, so concurrent
      * acceptances are serialized and only the earliest responses get a spot.
      */
+    private boolean hasRosterSlot(Match match, MatchInvite invite) {
+        if (!hasRosterSlot(match)) return false;
+        if (match.getMatchType() == com.atleta.demo.enums.MatchType.INTERNAL || requiresAutoSideBalance(match)) return true;
+        Team team = resolveTeamForInvite(invite);
+        return team != null && countConfirmedByTeam(match, team.getId()) <
+                matchRosterPolicy.playersPerTeamByModality(match.getModalidad());
+    }
+
     private boolean hasRosterSlot(Match match) {
         int matchCapacity = matchRosterPolicy.playersPerTeamByModality(match.getModalidad()) * 2;
         long confirmed = matchRosterPolicy.confirmedPlayerCount(match, matchPlayerRepository.findByMatch(match));

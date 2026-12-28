@@ -347,6 +347,37 @@ class SocialServiceTest {
         verify(matchInviteRepository, never()).findTopByMatchAndTargetOrderByCreatedAtDesc(any(), any());
     }
 
+    @Test
+    void respondMatchInvite_externalLocalFullUsesWaitlistWithoutOccupyingRivalCup() {
+        match.setMatchType(com.atleta.demo.enums.MatchType.FRIENDLY);
+        Team rival = new Team("Rival", requester);
+        rival.setId(78L);
+        match.addMatchTeam(new MatchTeam(match, rival, false));
+        MatchInvite invite = new MatchInvite(match, matchTeam, creator, target, "sumate");
+        invite.setId(949L);
+        RespondRequestDecision decision = new RespondRequestDecision();
+        decision.setActorUuid(targetUuid);
+        decision.setAccept(true);
+        Position position = new Position();
+        position.setNombre("Delantero");
+        List<MatchPlayer> home = java.util.stream.IntStream.range(0, 5)
+                .mapToObj(i -> new MatchPlayer(match, matchTeam, player(UUID.randomUUID(), "player-" + i), position, PlayerRole.JUGADOR))
+                .toList();
+
+        when(matchInviteRepository.findById(invite.getId())).thenReturn(Optional.of(invite));
+        when(matchRepository.findByIdForUpdate(match.getId())).thenReturn(Optional.of(match));
+        when(matchRosterPolicy.playersPerTeamByModality(MatchMode.CINCO_VS_CINCO)).thenReturn(5);
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(home);
+        when(matchRosterPolicy.confirmedPlayerCount(match, home)).thenReturn(5L);
+        when(matchPlayerRepository.findConfirmedPlayersByMatch(match)).thenReturn(home);
+        when(matchInviteRepository.save(any(MatchInvite.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        SocialRequestResponse response = socialService.respondMatchInvite(invite.getId(), decision);
+
+        assertEquals(RequestStatus.LISTA_ESPERA, response.getStatus());
+        verify(matchPlayerRepository, never()).save(any(MatchPlayer.class));
+    }
+
     @ParameterizedTest
     @EnumSource(value = RequestStatus.class, names = {"PENDIENTE", "CANCELADA"})
     void respondMatchInvite_placesAcceptedResponseOnWaitlistWhenRosterIsFull(RequestStatus status) {
