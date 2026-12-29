@@ -15,6 +15,7 @@ import com.atleta.demo.repository.MatchRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -29,8 +30,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class MatchAutomatedStatusServiceTest {
 
     @Mock
@@ -64,7 +67,7 @@ class MatchAutomatedStatusServiceTest {
         when(matchRepository.findCreatedMatchesReadyToStart(any(LocalDateTime.class))).thenReturn(List.of(match));
         when(matchRepository.findExpiredCreatedMatches(any(LocalDateTime.class))).thenReturn(List.of());
         when(matchRepository.findExpiredStartedMatches(any(LocalDateTime.class))).thenReturn(List.of());
-        when(matchRepository.findByEstado(MatchStatus.FINALIZADO)).thenReturn(List.of());
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of());
         when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(new MatchTeam(match, new Team(), true)));
         when(matchPlayerRepository.findByMatch(match)).thenReturn(players);
 
@@ -84,7 +87,7 @@ class MatchAutomatedStatusServiceTest {
         when(matchRepository.findCreatedMatchesReadyToStart(any(LocalDateTime.class))).thenReturn(List.of());
         when(matchRepository.findExpiredCreatedMatches(any(LocalDateTime.class))).thenReturn(List.of());
         when(matchRepository.findExpiredStartedMatches(any(LocalDateTime.class))).thenReturn(List.of());
-        when(matchRepository.findByEstado(MatchStatus.FINALIZADO)).thenReturn(List.of(match));
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of(match));
         when(matchPlayerRepository.findByMatch(match)).thenReturn(players);
         when(matchPlayerHistoryService.hasHistoryRows(match)).thenReturn(false);
 
@@ -96,14 +99,14 @@ class MatchAutomatedStatusServiceTest {
     }
 
     @Test
-    void refreshAutomatedMatchStates_KeepsFinalizedMatchWithHistoryRows() {
+    void refreshAutomatedMatchStates_RechecksHistoryAppearingAfterSelection() {
         Match match = match(MatchStatus.FINALIZADO);
         List<MatchPlayer> players = confirmedPlayers(match, 2);
 
         when(matchRepository.findCreatedMatchesReadyToStart(any(LocalDateTime.class))).thenReturn(List.of());
         when(matchRepository.findExpiredCreatedMatches(any(LocalDateTime.class))).thenReturn(List.of());
         when(matchRepository.findExpiredStartedMatches(any(LocalDateTime.class))).thenReturn(List.of());
-        when(matchRepository.findByEstado(MatchStatus.FINALIZADO)).thenReturn(List.of(match));
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of(match));
         when(matchPlayerRepository.findByMatch(match)).thenReturn(players);
         when(matchPlayerHistoryService.hasHistoryRows(match)).thenReturn(true);
 
@@ -111,6 +114,63 @@ class MatchAutomatedStatusServiceTest {
 
         assertEquals(MatchStatus.FINALIZADO, match.getEstado());
         verify(matchRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void finalizedProtectedByExistingHistoryNeverTriggersRosterOrHistoryQueries() {
+        Match protectedMatch = match(MatchStatus.FINALIZADO);
+        protectedMatch.setId(77L);
+        Match candidate = match(MatchStatus.FINALIZADO);
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of(candidate));
+        when(matchPlayerRepository.findByMatch(candidate)).thenReturn(confirmedPlayers(candidate, 2));
+
+        service.refreshAutomatedMatchStates();
+
+        assertEquals(MatchStatus.INVALIDO, candidate.getEstado());
+        assertEquals(MatchStatus.FINALIZADO, protectedMatch.getEstado());
+        assertEquals("Partido invalidado automaticamente por cierre inconsistente sin minimo de confirmados",
+                candidate.getValidationReason());
+        verify(matchRepository).findFinalizedWithoutHistory();
+        verify(matchRepository, never()).findByEstado(MatchStatus.FINALIZADO);
+        verify(matchPlayerRepository).findByMatch(candidate);
+        verify(matchPlayerRepository, never()).findByMatch(protectedMatch);
+        verify(matchPlayerHistoryService).hasHistoryRows(candidate);
+        verify(matchPlayerHistoryService, never()).hasHistoryRows(protectedMatch);
+        verify(matchRepository).saveAll(List.of(candidate));
+    }
+
+    @Test
+    void sufficientConfirmationsStillProtectFinalizedCandidateWithoutCheckingHistory() {
+        Match candidate = match(MatchStatus.FINALIZADO);
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of(candidate));
+        when(matchPlayerRepository.findByMatch(candidate)).thenReturn(confirmedPlayers(candidate, 10));
+
+        service.refreshAutomatedMatchStates();
+        assertEquals(MatchStatus.FINALIZADO, candidate.getEstado());
+        verifyNoInteractions(matchPlayerHistoryService);
+        verify(matchRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void invalidationPreservesExpiredReasonsAndGuardsAgainstStaleCandidateState() {
+        Match created = match(MatchStatus.CREADO);
+        Match started = match(MatchStatus.INICIADO);
+        Match stale = match(MatchStatus.INVALIDO);
+        Match staleFinalized = match(MatchStatus.INICIADO);
+        when(matchRepository.findExpiredCreatedMatches(any(LocalDateTime.class))).thenReturn(List.of(created, stale));
+        when(matchRepository.findExpiredStartedMatches(any(LocalDateTime.class))).thenReturn(List.of(started, stale));
+        when(matchRepository.findFinalizedWithoutHistory()).thenReturn(List.of(staleFinalized));
+
+        service.refreshAutomatedMatchStates();
+        assertEquals(MatchStatus.INVALIDO, created.getEstado());
+        assertEquals(MatchValidationStatus.INVALID_TIME_WINDOW, created.getValidationStatus());
+        assertEquals("Partido vencido automaticamente por no iniciar a tiempo", created.getValidationReason());
+        assertEquals(MatchStatus.INVALIDO, started.getEstado());
+        assertEquals(MatchValidationStatus.INVALID_TIME_WINDOW, started.getValidationStatus());
+        assertEquals("Partido vencido automaticamente por no cerrarse en la ventana permitida", started.getValidationReason());
+        assertEquals(MatchStatus.INICIADO, staleFinalized.getEstado());
+        verifyNoInteractions(matchPlayerRepository, matchPlayerHistoryService);
+        verify(matchRepository).saveAll(List.of(created, stale, started, stale, staleFinalized));
     }
 
     private Match match(MatchStatus status) {

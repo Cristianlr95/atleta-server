@@ -65,7 +65,7 @@ public class MatchQueryService {
         matchAutomatedStatusService.refreshAutomatedMatchStates();
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
-        ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match));
+        ensureCreatorParticipation(match);
         return matchResponseMapper.toMatchResponse(match);
     }
 
@@ -73,7 +73,7 @@ public class MatchQueryService {
     public List<MatchResponse> getAllMatches() {
         matchAutomatedStatusService.refreshAutomatedMatchStates();
         return matchRepository.findAll().stream()
-                .peek(match -> ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match)))
+                .peek(this::ensureCreatorParticipation)
                 .map(matchResponseMapper::toMatchResponse)
                 .collect(Collectors.toList());
     }
@@ -82,7 +82,7 @@ public class MatchQueryService {
     public List<MatchResponse> getUpcomingMatches() {
         matchAutomatedStatusService.refreshAutomatedMatchStates();
         return matchRepository.findUpcomingMatches().stream()
-                .peek(match -> ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match)))
+                .peek(this::ensureCreatorParticipation)
                 .map(matchResponseMapper::toMatchResponse)
                 .collect(Collectors.toList());
     }
@@ -94,7 +94,7 @@ public class MatchQueryService {
                 .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + playerUuid));
 
         return matchRepository.findByPlayer(player).stream()
-                .peek(match -> ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match)))
+                .peek(this::ensureCreatorParticipation)
                 .map(matchResponseMapper::toMatchResponse)
                 .collect(Collectors.toList());
     }
@@ -117,7 +117,7 @@ public class MatchQueryService {
         }
 
         return mergedById.values().stream()
-                .peek(match -> ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match)))
+                .peek(this::ensureCreatorParticipation)
                 .map(matchResponseMapper::toMatchResponse)
                 .collect(Collectors.toList());
     }
@@ -129,7 +129,7 @@ public class MatchQueryService {
                 .orElseThrow(() -> new IllegalArgumentException("Equipo no encontrado: " + teamId));
 
         return matchRepository.findByTeam(team).stream()
-                .peek(match -> ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match)))
+                .peek(this::ensureCreatorParticipation)
                 .map(matchResponseMapper::toMatchResponse)
                 .collect(Collectors.toList());
     }
@@ -144,7 +144,7 @@ public class MatchQueryService {
                 .collect(Collectors.toList());
     }
 
-    private void ensureCreatorParticipation(Match match, Team preferredTeam) {
+    private void ensureCreatorParticipation(Match match) {
         if (match == null || match.getCreador() == null || ClubMatchPolicy.applies(match)) {
             return;
         }
@@ -153,7 +153,8 @@ public class MatchQueryService {
             return;
         }
 
-        Team team = preferredTeam != null ? preferredTeam : resolveDefaultTeamForCreator(match);
+        // Resolve team and position only for a legacy creator whose participation is actually missing.
+        Team team = resolveDefaultTeamForCreator(match);
         if (team == null) {
             return;
         }

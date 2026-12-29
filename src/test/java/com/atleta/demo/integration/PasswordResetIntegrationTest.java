@@ -1,9 +1,12 @@
 package com.atleta.demo.integration;
 
+import com.atleta.demo.service.AthleteService;
+import com.atleta.demo.service.SessionLifecycleService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -16,6 +19,8 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -31,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,10 +44,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE, printOnlyOnFailure = false)
 @ActiveProfiles("test")
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class PasswordResetIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
+    @Autowired AthleteService athleteService;
+    @Autowired SessionLifecycleService sessions;
+    @Autowired PlatformTransactionManager transactionManager;
     @MockBean JavaMailSender mailSender;
     private final String email = "reset-" + UUID.randomUUID() + "@atleta.test";
 
@@ -155,6 +165,91 @@ class PasswordResetIntegrationTest {
         postJson("/api/v1/athletes/password-reset/confirm", Map.of("token", otherToken, "newPassword", "stale-password-123"), 400);
         assertThat(activeTokenCount()).isZero();
         postJson("/api/v1/athletes/login", Map.of("email", email, "password", "new-password-456"), 200);
+    }
+
+    @Test
+    void verifiedPasswordSnapshotCannotOutliveCommittedReset() throws Exception {
+        register();
+        // Authenticate in the same read-only transaction used by the real login controller.
+        var verified = athleteService.authenticateEntity(email, "old-password-123").orElseThrow();
+        postJson("/api/v1/athletes/password-reset/request", Map.of("email", email), 202);
+        ArgumentCaptor<SimpleMailMessage> message = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(message.capture());
+        postJson("/api/v1/athletes/password-reset/confirm",
+                Map.of("token", tokenFrom(message.getValue()), "newPassword", "new-password-456"), 204);
+
+        // Real session service must reject a credential snapshot verified before the reset.
+        assertThatThrownBy(
+                () -> sessions.createPasswordSession(verified.getAtletaUuid(), verified.getPasswordHash()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Credenciales invalidas");
+        Integer active = jdbc.queryForObject("""
+                select count(*) from refresh_sessions where athlete_uuid in
+                (select atleta_uuid from athletes where email = ?) and revoked_at is null
+                """, Integer.class, email);
+        assertThat(active).isZero();
+        postJson("/api/v1/athletes/login", Map.of("email", email, "password", "old-password-123"), 401);
+        postJson("/api/v1/athletes/login", Map.of("email", email, "password", "new-password-456"), 200);
+    }
+
+    @Test
+    void overlappingManualPasswordChangesRejectOldCredentialAndKeepEstablishedSessionPolicy() throws Exception {
+        register();
+        UUID athleteId = jdbc.queryForObject("select atleta_uuid from athletes where email = ?", UUID.class, email);
+        JsonNode login = json.readTree(postJson("/api/v1/athletes/login",
+                Map.of("email", email, "password", "old-password-123"), 200));
+        String refresh = login.path("refreshToken").asText();
+        CountDownLatch firstUpdated = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        CountDownLatch secondFinished = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                athleteService.changePassword(athleteId, "old-password-123", "winner-password-456");
+                firstUpdated.countDown();
+                awaitLatch(releaseFirst);
+            }));
+            assertThat(firstUpdated.await(10, TimeUnit.SECONDS)).isTrue();
+            var second = executor.submit(() -> {
+                secondStarted.countDown();
+                try {
+                    athleteService.changePassword(athleteId, "old-password-123", "loser-password-789");
+                    return false;
+                } catch (IllegalArgumentException rejected) {
+                    assertThat(rejected).hasMessage("La contraseña actual es incorrecta");
+                    return true;
+                } finally {
+                    secondFinished.countDown();
+                }
+            });
+            assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            // Hold the first transaction open while the second operation starts.
+            // Correctness is asserted by the final outcomes, not timing alone.
+            secondFinished.await(1, TimeUnit.SECONDS);
+            releaseFirst.countDown();
+            first.get(15, TimeUnit.SECONDS);
+            assertThat(second.get(15, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+        }
+
+        postJson("/api/v1/athletes/login", Map.of("email", email, "password", "old-password-123"), 401);
+        postJson("/api/v1/athletes/login", Map.of("email", email, "password", "loser-password-789"), 401);
+        postJson("/api/v1/athletes/login", Map.of("email", email, "password", "winner-password-456"), 200);
+        // Manual password change did not previously retire sessions; leave that policy intact.
+        postJson("/api/v1/athletes/auth/refresh", Map.of("refreshToken", refresh), 200);
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(15, TimeUnit.SECONDS)) throw new AssertionError("Timed out waiting to commit first password change");
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(failure);
+        }
     }
 
     private void register() throws Exception {

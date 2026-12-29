@@ -55,6 +55,14 @@ public interface MatchRepository extends JpaRepository<Match, Long> {
      */
     List<Match> findByEstado(MatchStatus estado);
 
+    /** Candidates only: the service still rechecks history before any invalidation. */
+    @Query("""
+            SELECT m FROM Match m
+            WHERE m.estado = 'FINALIZADO'
+              AND NOT EXISTS (SELECT ph.id FROM PlayerHistory ph WHERE ph.match = m)
+            """)
+    List<Match> findFinalizedWithoutHistory();
+
     /**
      * Busca partidos creados por un jugador específico
      * @param creador Perfil del jugador creador

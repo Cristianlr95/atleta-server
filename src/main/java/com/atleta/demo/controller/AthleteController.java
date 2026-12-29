@@ -98,7 +98,9 @@ public class AthleteController {
 
         if (athleteOpt.isPresent()) {
             try {
-                AuthResponse response = sessionLifecycleService.createSession(athleteOpt.get());
+                Athlete verified = athleteOpt.get();
+                AuthResponse response = sessionLifecycleService.createPasswordSession(
+                        verified.getAtletaUuid(), verified.getPasswordHash());
                 logger.info("Login exitoso");
                 return ResponseEntity.ok(response);
             } catch (IllegalArgumentException exception) {

@@ -10,6 +10,7 @@ import com.atleta.demo.repository.PasswordResetTokenRepository;
 import com.atleta.demo.repository.RefreshSessionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -34,6 +35,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class SessionLifecycleServiceTest {
     @Mock RefreshSessionRepository refreshSessions;
     @Mock PasswordResetTokenRepository resetTokens;
@@ -74,6 +76,21 @@ class SessionLifecycleServiceTest {
         assertThat(response.getRefreshToken()).isNotBlank();
         assertThat(captor.getValue().getTokenHash()).hasSize(64).doesNotContain(response.getRefreshToken());
         assertThat(response.getAccessToken()).isEqualTo("access-token");
+    }
+
+    @Test
+    void rejectsMissingOrBlankPasswordProofAndAccountRemovedBeforeIssuing() {
+        when(athletes.findByIdForUpdate(athlete.getAtletaUuid())).thenReturn(Optional.of(athlete));
+        for (String invalid : new String[] {null, " ", "stale-hash"}) {
+            assertThatThrownBy(() -> service.createPasswordSession(athlete.getAtletaUuid(), invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Credenciales invalidas");
+        }
+        athlete.setDeletedAt(LocalDateTime.now());
+        assertThatThrownBy(() -> service.createPasswordSession(athlete.getAtletaUuid(), athlete.getPasswordHash()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Cuenta no disponible");
+        verifyNoInteractions(refreshSessions, jwtService);
     }
 
     @Test

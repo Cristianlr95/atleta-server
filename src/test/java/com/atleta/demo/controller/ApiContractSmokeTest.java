@@ -177,9 +177,12 @@ class ApiContractSmokeTest {
         when(athleteService.authenticateEntity("demo@atleta.test", "secret123"))
                 .thenReturn(Optional.of(athlete));
         when(googleAuthService.authenticateWithGoogle("google-token")).thenReturn(athlete);
-        when(sessionLifecycleService.createSession(athlete)).thenReturn(new com.atleta.demo.dto.response.AuthResponse(
+        var issuedSession = new com.atleta.demo.dto.response.AuthResponse(
                 USER_ID, "demo@atleta.test", "Jugador Demo", GenderType.MASCULINO,
-                "LOCAL", "jwt-token", "refresh-token"));
+                "LOCAL", "jwt-token", "refresh-token");
+        when(sessionLifecycleService.createPasswordSession(athlete.getAtletaUuid(), athlete.getPasswordHash()))
+                .thenReturn(issuedSession);
+        when(sessionLifecycleService.createSession(athlete)).thenReturn(issuedSession);
 
         mockMvc.perform(post("/api/v1/athletes/register")
                         .with(jwtFor(USER_ID))

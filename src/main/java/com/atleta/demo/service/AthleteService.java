@@ -205,7 +205,8 @@ public class AthleteService {
     public void changePassword(UUID atletaUuid, String currentPassword, String newPassword) {
         logger.info("Cambiando contraseña para atleta: {}", atletaUuid);
 
-        Athlete athlete = athleteRepository.findById(atletaUuid)
+        Athlete athlete = athleteRepository.findByIdForUpdate(atletaUuid)
+                .filter(current -> current.getDeletedAt() == null)
                 .orElseThrow(() -> new IllegalArgumentException("No se encontró atleta con UUID: " + atletaUuid));
 
         // Verificar contraseña actual

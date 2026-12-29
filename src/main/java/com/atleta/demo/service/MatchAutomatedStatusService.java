@@ -101,44 +101,16 @@ public class MatchAutomatedStatusService {
 
         List<Match> expiredCreated = matchRepository.findExpiredCreatedMatches(createdCutoff);
         List<Match> expiredStarted = matchRepository.findExpiredStartedMatches(startedCutoff);
-        List<Match> finalized = matchRepository.findByEstado(MatchStatus.FINALIZADO);
+        List<Match> finalized = matchRepository.findFinalizedWithoutHistory();
         if (expiredCreated.isEmpty() && expiredStarted.isEmpty() && finalized.isEmpty()) {
             return;
         }
 
-        int invalidated = 0;
-
-        for (Match match : expiredCreated) {
-            if (match.getEstado() != MatchStatus.CREADO) {
-                continue;
-            }
-            match.setEstado(MatchStatus.INVALIDO);
-            match.setValidationStatus(MatchValidationStatus.INVALID_TIME_WINDOW);
-            match.setValidationReason("Partido vencido automaticamente por no iniciar a tiempo");
-            invalidated += 1;
-        }
-
-        for (Match match : expiredStarted) {
-            if (match.getEstado() != MatchStatus.INICIADO) {
-                continue;
-            }
-            match.setEstado(MatchStatus.INVALIDO);
-            match.setValidationStatus(MatchValidationStatus.INVALID_TIME_WINDOW);
-            match.setValidationReason("Partido vencido automaticamente por no cerrarse en la ventana permitida");
-            invalidated += 1;
-        }
-
-        for (Match match : finalized) {
-            if (match.getEstado() != MatchStatus.FINALIZADO
-                    || hasMinimumConfirmedPlayers(match)
-                    || matchPlayerHistoryService.hasHistoryRows(match)) {
-                continue;
-            }
-            match.setEstado(MatchStatus.INVALIDO);
-            match.setValidationStatus(MatchValidationStatus.INVALID_CONFIRMATION_THRESHOLD);
-            match.setValidationReason("Partido invalidado automaticamente por cierre inconsistente sin minimo de confirmados");
-            invalidated += 1;
-        }
+        int invalidated = invalidateExpired(expiredCreated, MatchStatus.CREADO,
+                "Partido vencido automaticamente por no iniciar a tiempo");
+        invalidated += invalidateExpired(expiredStarted, MatchStatus.INICIADO,
+                "Partido vencido automaticamente por no cerrarse en la ventana permitida");
+        invalidated += invalidateInconsistentFinalized(finalized);
 
         if (invalidated > 0) {
             List<Match> toSave = new ArrayList<>(expiredCreated.size() + expiredStarted.size() + finalized.size());
@@ -148,6 +120,40 @@ public class MatchAutomatedStatusService {
             matchRepository.saveAll(toSave);
             logger.info("Partidos invalidados automaticamente por tiempo: {}", invalidated);
         }
+    }
+
+    private int invalidateExpired(List<Match> candidates, MatchStatus expectedState, String reason) {
+        int invalidated = 0;
+        for (Match match : candidates) {
+            if (match.getEstado() != expectedState) {
+                continue;
+            }
+            markInvalid(match, MatchValidationStatus.INVALID_TIME_WINDOW, reason);
+            invalidated += 1;
+        }
+        return invalidated;
+    }
+
+    private int invalidateInconsistentFinalized(List<Match> candidates) {
+        int invalidated = 0;
+        for (Match match : candidates) {
+            // The NOT EXISTS query is only a candidate filter. History may appear after it.
+            if (match.getEstado() != MatchStatus.FINALIZADO
+                    || hasMinimumConfirmedPlayers(match)
+                    || matchPlayerHistoryService.hasHistoryRows(match)) {
+                continue;
+            }
+            markInvalid(match, MatchValidationStatus.INVALID_CONFIRMATION_THRESHOLD,
+                    "Partido invalidado automaticamente por cierre inconsistente sin minimo de confirmados");
+            invalidated += 1;
+        }
+        return invalidated;
+    }
+
+    private void markInvalid(Match match, MatchValidationStatus validation, String reason) {
+        match.setEstado(MatchStatus.INVALIDO);
+        match.setValidationStatus(validation);
+        match.setValidationReason(reason);
     }
 
     private boolean canAutoStart(Match match, LocalDateTime now) {

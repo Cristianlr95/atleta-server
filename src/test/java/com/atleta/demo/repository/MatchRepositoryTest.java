@@ -2,6 +2,7 @@ package com.atleta.demo.repository;
 
 import com.atleta.demo.entity.*;
 import com.atleta.demo.enums.MatchMode;
+import com.atleta.demo.enums.MatchResult;
 import com.atleta.demo.enums.MatchStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,12 @@ class MatchRepositoryTest {
 
     @Autowired
     private TeamRepository teamRepository;
+
+    @Autowired
+    private PositionRepository positionRepository;
+
+    @Autowired
+    private PlayerHistoryRepository playerHistoryRepository;
 
     private PlayerProfile testCreator;
     private Team testTeam1;
@@ -108,6 +115,28 @@ class MatchRepositoryTest {
         // Then
         assertThat(results).hasSize(1);
         assertThat(results.get(0).getEstado()).isEqualTo(MatchStatus.CREADO);
+    }
+
+    @Test
+    void findFinalizedWithoutHistoryExcludesAnyRecordedMatchAndNonFinalStates() {
+        Match pendingHistory = new Match(MatchMode.CINCO_VS_CINCO,
+                LocalDateTime.now().minusDays(2), testCreator);
+        pendingHistory.setEstado(MatchStatus.FINALIZADO);
+        pendingHistory = matchRepository.saveAndFlush(pendingHistory);
+        Match invalid = new Match(MatchMode.CINCO_VS_CINCO,
+                LocalDateTime.now().minusDays(3), testCreator);
+        invalid.setEstado(MatchStatus.INVALIDO);
+        matchRepository.saveAndFlush(invalid);
+
+        Position position = positionRepository.findAllOrderByNombre().stream().findFirst()
+                .orElseGet(() -> positionRepository.saveAndFlush(new Position("R4-Catalog")));
+        playerHistoryRepository.saveAndFlush(new PlayerHistory(
+                testMatch3, testCreator, testTeam1, position, 0, 0, MatchResult.EMPATE, 5));
+
+        List<Match> candidates = matchRepository.findFinalizedWithoutHistory();
+        assertThat(candidates).extracting(Match::getId).containsExactly(pendingHistory.getId());
+        assertThat(matchRepository.findByEstado(MatchStatus.FINALIZADO)).extracting(Match::getId)
+                .containsExactlyInAnyOrder(testMatch3.getId(), pendingHistory.getId());
     }
 
     @Test

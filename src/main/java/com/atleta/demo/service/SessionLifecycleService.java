@@ -55,6 +55,19 @@ public class SessionLifecycleService {
         return issueSession(lockActiveAthlete(athlete.getAtletaUuid()), Instant.now());
     }
 
+    /**
+     * Issues a password session only while the exact already-verified hash is current.
+     * The locked read follows the authentication transaction; no second BCrypt check is needed.
+     */
+    @Transactional
+    public AuthResponse createPasswordSession(UUID athleteUuid, String verifiedHash) {
+        Athlete athlete = lockActiveAthlete(athleteUuid);
+        if (verifiedHash == null || verifiedHash.isBlank() || !verifiedHash.equals(athlete.getPasswordHash())) {
+            throw new IllegalArgumentException("Credenciales invalidas");
+        }
+        return issueSession(athlete, Instant.now());
+    }
+
     private AuthResponse issueSession(Athlete athlete, Instant now) {
         String rawRefreshToken = randomToken();
         RefreshSession session = refreshSessionRepository.save(new RefreshSession(

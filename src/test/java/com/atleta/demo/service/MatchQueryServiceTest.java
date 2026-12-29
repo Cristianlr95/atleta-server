@@ -22,6 +22,7 @@ import com.atleta.demo.repository.PositionRepository;
 import com.atleta.demo.repository.TeamRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -38,8 +39,11 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.times;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class MatchQueryServiceTest {
 
     @Mock
@@ -220,14 +224,89 @@ class MatchQueryServiceTest {
         Match match = match(16L, creator);
         match.setClubChallengeStatus(ClubChallengeStatus.ACCEPTED);
         when(matchRepository.findById(16L)).thenReturn(Optional.of(match));
-        when(matchTeamRepository.findLocalTeamByMatch(match))
-                .thenReturn(Optional.of(new MatchTeam(match, team(1L, "A"), true)));
         when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(16L));
 
         assertEquals(16L, queryService.getMatchById(16L).getId());
         verify(matchPlayerRepository, never()).save(any());
         verify(matchPlayerRepository, never()).existsByMatchAndPlayer(any(), any());
-        verify(playerPositionRepository, never()).findPrimaryPositionByPlayer(any());
+        verifyNoInteractions(matchTeamRepository, playerPositionRepository, positionRepository);
+    }
+
+    @Test
+    void existingLegacyParticipationNeedsNoTeamOrPositionLookupAcrossAllReadEntrypoints() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(17L, creator);
+        Team team = team(1L, "Local");
+        MatchResponse result = response(17L);
+        when(matchRepository.findById(17L)).thenReturn(Optional.of(match));
+        when(matchRepository.findAll()).thenReturn(List.of(match));
+        when(matchRepository.findUpcomingMatches()).thenReturn(List.of(match));
+        when(playerProfileRepository.findById(creator.getAtletaUuid())).thenReturn(Optional.of(creator));
+        when(matchRepository.findByPlayer(creator)).thenReturn(List.of(match));
+        when(matchRepository.findByCreador(creator)).thenReturn(List.of(match));
+        when(teamRepository.findById(1L)).thenReturn(Optional.of(team));
+        when(matchRepository.findByTeam(team)).thenReturn(List.of(match));
+        when(matchPlayerRepository.existsByMatchAndPlayer(match, creator)).thenReturn(true);
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(result);
+
+        assertEquals(result, queryService.getMatchById(17L));
+        assertEquals(List.of(result), queryService.getAllMatches());
+        assertEquals(List.of(result), queryService.getUpcomingMatches());
+        assertEquals(List.of(result), queryService.getMatchesByPlayer(creator.getAtletaUuid()));
+        assertEquals(List.of(result), queryService.getMatchesByPlayerOrCreator(creator.getAtletaUuid()));
+        assertEquals(List.of(result), queryService.getMatchesByTeam(1L));
+
+        verify(matchPlayerRepository, times(6)).existsByMatchAndPlayer(match, creator);
+        verify(matchPlayerRepository, never()).save(any());
+        verifyNoInteractions(matchTeamRepository, playerPositionRepository, positionRepository);
+    }
+
+    @Test
+    void mixedMatchListOnlyRepairsMissingLegacyCreatorAndKeepsOrder() {
+        PlayerProfile creator = player("Creador");
+        Match existing = match(18L, creator);
+        Match challenge = match(19L, creator);
+        challenge.setClubChallengeStatus(ClubChallengeStatus.ACCEPTED);
+        Match orphan = new Match();
+        orphan.setId(20L);
+        Match repair = match(21L, creator);
+        Team home = team(1L, "Local");
+        Position primary = new Position("Arquero");
+        when(matchRepository.findAll()).thenReturn(List.of(existing, challenge, orphan, repair));
+        when(matchPlayerRepository.existsByMatchAndPlayer(existing, creator)).thenReturn(true);
+        when(matchTeamRepository.findLocalTeamByMatch(repair))
+                .thenReturn(Optional.of(new MatchTeam(repair, home, true)));
+        when(playerPositionRepository.findPrimaryPositionByPlayer(creator))
+                .thenReturn(Optional.of(new PlayerPosition(creator, primary, 1, 0)));
+        when(matchResponseMapper.toMatchResponse(any(Match.class)))
+                .thenAnswer(invocation -> response(invocation.<Match>getArgument(0).getId()));
+
+        assertEquals(List.of(18L, 19L, 20L, 21L), queryService.getAllMatches().stream().map(MatchResponse::getId).toList());
+        verify(matchPlayerRepository).save(org.mockito.ArgumentMatchers.argThat(saved ->
+                saved.getMatch() == repair && saved.getPlayer() == creator && saved.getTeam() == home
+                        && saved.getPosition() == primary && saved.getConfirmado() && saved.getRol() == PlayerRole.CAPITAN));
+        verify(matchTeamRepository).findLocalTeamByMatch(repair);
+        verify(matchTeamRepository, times(1)).findLocalTeamByMatch(any());
+        verify(matchTeamRepository, never()).findVisitingTeamByMatch(any());
+        verify(matchTeamRepository, never()).findByMatch(any());
+        verify(playerPositionRepository).findPrimaryPositionByPlayer(creator);
+        verify(matchPlayerRepository, never()).existsByMatchAndPlayer(challenge, creator);
+        verify(matchPlayerRepository, never()).existsByMatchAndPlayer(org.mockito.ArgumentMatchers.eq(orphan), any());
+    }
+
+    @Test
+    void missingTeamIsNotLookedUpTwiceAndDoesNotAttemptPositionOrWrite() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(22L, creator);
+        when(matchRepository.findById(22L)).thenReturn(Optional.of(match));
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(22L));
+
+        assertEquals(22L, queryService.getMatchById(22L).getId());
+        verify(matchTeamRepository).findLocalTeamByMatch(match);
+        verify(matchTeamRepository).findVisitingTeamByMatch(match);
+        verify(matchTeamRepository).findByMatch(match);
+        verifyNoInteractions(playerPositionRepository, positionRepository);
+        verify(matchPlayerRepository, never()).save(any());
     }
 
     private PlayerProfile player(String alias) {
