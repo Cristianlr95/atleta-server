@@ -75,7 +75,7 @@ public class GoogleAuthService {
                 }
             }
             
-            logger.debug("Token de Google validado exitosamente para email: {}", tokenInfo.get("email"));
+            logger.debug("Token de Google validado exitosamente");
             return tokenInfo;
             
         } catch (RestClientResponseException e) {
@@ -129,7 +129,7 @@ public class GoogleAuthService {
             throw new IllegalArgumentException("El email de Google no está verificado");
         }
         
-        logger.debug("Buscando usuario con Google ID: {} o email: {}", googleId, email);
+        logger.debug("Buscando usuario con credencial de Google");
         
         // Buscar usuario existente por Google ID
         Optional<Athlete> existingByGoogleId = athleteRepository.findByGoogleId(googleId);
@@ -149,7 +149,7 @@ public class GoogleAuthService {
             
             // Si el usuario existe con LOCAL, vincular con Google
             if ("LOCAL".equals(athlete.getAuthProvider())) {
-                logger.info("Vinculando cuenta local con Google para email: {}", email);
+                logger.info("Vinculando cuenta local con Google: {}", athlete.getAtletaUuid());
                 athlete.setGoogleId(googleId);
                 athlete.setAuthProvider("GOOGLE");
                 athlete.setPictureUrl(pictureUrl);
@@ -162,7 +162,7 @@ public class GoogleAuthService {
         }
         
         // Crear nuevo usuario
-        logger.info("Creando nuevo usuario con Google para email: {}", email);
+        logger.info("Creando nuevo usuario con Google");
         Athlete newAthlete = new Athlete();
         newAthlete.setEmail(email);
         newAthlete.setNombre(nombre);

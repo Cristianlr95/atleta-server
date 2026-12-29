@@ -7,6 +7,7 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import com.atleta.demo.controller.AthleteController;
 import com.atleta.demo.dto.request.GoogleAuthRequest;
+import com.atleta.demo.dto.request.PasswordResetRequest;
 import com.atleta.demo.dto.response.AuthResponse;
 import com.atleta.demo.entity.Athlete;
 import com.atleta.demo.repository.AthleteRepository;
@@ -37,6 +38,9 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 @TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class GoogleTokenTransportContractTest {
     private static final String TOKEN = "synthetic-id-token-never-log";
+    private static final String EMAIL = "synthetic-auth-email@example.invalid";
+    private static final String SUBJECT = "synthetic-google-subject";
+    private static final String RESET_SECRET = "synthetic-reset-secret-never-log";
     private static final String URL = "https://oauth2.googleapis.com/tokeninfo";
     private final AthleteRepository repository = mock(AthleteRepository.class);
     private final SessionLifecycleService sessions = mock(SessionLifecycleService.class);
@@ -83,9 +87,9 @@ class GoogleTokenTransportContractTest {
                 .andExpect(content().string("id_token=" + TOKEN))
                 .andRespond(withSuccess(tokenInfo("fixture-audience"), MediaType.APPLICATION_JSON));
         Athlete existing = new Athlete();
-        existing.setEmail("qa@example.invalid");
+        existing.setEmail(EMAIL);
         existing.setNombre("QA");
-        when(repository.findByGoogleId("fixture-sub")).thenReturn(Optional.of(existing));
+        when(repository.findByGoogleId(SUBJECT)).thenReturn(Optional.of(existing));
         when(repository.save(any(Athlete.class))).thenReturn(existing);
         AuthResponse issued = mock(AuthResponse.class);
         when(sessions.createSession(existing)).thenReturn(issued);
@@ -95,6 +99,8 @@ class GoogleTokenTransportContractTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isSameAs(issued);
         verify(sessions).createSession(existing);
+        verify(repository).findByGoogleId(SUBJECT);
+        assertLog("Autenticacion con Google exitosa");
         server.verify();
         assertNoCredentialsInLogs();
     }
@@ -139,11 +145,86 @@ class GoogleTokenTransportContractTest {
         assertNoCredentialsInLogs();
     }
 
+    @Test
+    void newGoogleAccountAndLocalLinkDoNotLogProviderIdentity() {
+        server.expect(requestTo(URL)).andRespond(withSuccess(tokenInfo("fixture-audience"), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(URL)).andRespond(withSuccess(tokenInfo("fixture-audience"), MediaType.APPLICATION_JSON));
+        when(repository.findByGoogleId(SUBJECT)).thenReturn(Optional.empty());
+        Athlete existing = new Athlete();
+        existing.setEmail(EMAIL);
+        existing.setNombre("QA");
+        existing.setAuthProvider("LOCAL");
+        when(repository.findByEmail(EMAIL)).thenReturn(Optional.empty(), Optional.of(existing));
+        when(repository.save(any(Athlete.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(sessions.createSession(any(Athlete.class))).thenReturn(mock(AuthResponse.class));
+
+        assertThat(controller.authenticateWithGoogle(new GoogleAuthRequest(TOKEN)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(controller.authenticateWithGoogle(new GoogleAuthRequest(TOKEN)).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        verify(repository, times(2)).findByEmail(EMAIL);
+        verify(sessions, times(2)).createSession(any(Athlete.class));
+        assertThat(existing.getGoogleId()).isEqualTo(SUBJECT);
+        assertThat(existing.getAuthProvider()).isEqualTo("GOOGLE");
+        server.verify();
+        assertLog("Creando nuevo usuario con Google");
+        assertLog("Vinculando cuenta local con Google");
+        assertNoCredentialsInLogs();
+    }
+
+    @Test
+    void googleRepositoryValidationErrorRemainsBadRequestWithoutLeakingContext() {
+        server.expect(requestTo(URL)).andRespond(withSuccess(tokenInfo("fixture-audience"), MediaType.APPLICATION_JSON));
+        when(repository.findByGoogleId(SUBJECT)).thenThrow(new IllegalArgumentException(EMAIL + TOKEN + SUBJECT));
+        var response = controller.authenticateWithGoogle(new GoogleAuthRequest(TOKEN));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).isNull();
+        verifyNoInteractions(sessions);
+        server.verify();
+        assertLog("Error en autenticacion con Google");
+        assertNoCredentialsInLogs();
+    }
+
+    @Test
+    void googleUnexpectedRepositoryErrorRemainsServerErrorWithoutLeakingContext() {
+        server.expect(requestTo(URL)).andRespond(withSuccess(tokenInfo("fixture-audience"), MediaType.APPLICATION_JSON));
+        when(repository.findByGoogleId(SUBJECT)).thenThrow(new IllegalStateException(EMAIL + TOKEN + SUBJECT));
+        var response = controller.authenticateWithGoogle(new GoogleAuthRequest(TOKEN));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(response.getBody()).isNull();
+        verifyNoInteractions(sessions);
+        server.verify();
+        assertLog("Error inesperado en autenticacion con Google");
+        assertNoCredentialsInLogs();
+    }
+
+    @Test
+    void resetDeliveryExceptionRemainsGenericAcceptedAndDoesNotLogCredential() {
+        PasswordResetRequest request = new PasswordResetRequest();
+        request.setEmail(EMAIL);
+        doThrow(new IllegalStateException("mail provider " + EMAIL + RESET_SECRET))
+                .when(sessions).requestPasswordReset(EMAIL);
+
+        var response = controller.requestPasswordReset(request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(response.getBody()).isNull();
+        verify(sessions).requestPasswordReset(EMAIL);
+        verifyNoInteractions(repository);
+        assertLog("No se pudo entregar la recuperacion de contrasena");
+        assertNoSensitiveLogs();
+    }
+
+    private void assertLog(String prefix) {
+        assertThat(logs.list).anySatisfy(event -> assertThat(event.getFormattedMessage()).startsWith(prefix));
+    }
+
     private String tokenInfo(String audience) {
         return """
-                {"aud":"%s","exp":"%s","sub":"fixture-sub","email":"qa@example.invalid",
+                {"aud":"%s","exp":"%s","sub":"%s","email":"%s",
                  "name":"QA","email_verified":true}
-                """.formatted(audience, Instant.now().plusSeconds(600).getEpochSecond());
+                """.formatted(audience, Instant.now().plusSeconds(600).getEpochSecond(), SUBJECT, EMAIL);
     }
 
     private void assertNoCredentialsInLogs() {
@@ -158,10 +239,15 @@ class GoogleTokenTransportContractTest {
             assertThat(event.getLoggerName()).isEqualTo(AthleteController.class.getName());
             assertThat(event.getFormattedMessage()).isEqualTo("Intento de autenticacion con Google");
         });
+        assertNoSensitiveLogs();
+    }
+
+    private void assertNoSensitiveLogs() {
+        assertThat(logs.list).isNotEmpty();
         for (ILoggingEvent event : logs.list) {
-            assertThat(event.getFormattedMessage()).doesNotContain(TOKEN);
+            assertThat(event.getFormattedMessage()).doesNotContain(TOKEN, EMAIL, SUBJECT, RESET_SECRET);
             if (event.getThrowableProxy() != null) {
-                assertThat(ThrowableProxyUtil.asString(event.getThrowableProxy())).doesNotContain(TOKEN);
+                assertThat(ThrowableProxyUtil.asString(event.getThrowableProxy())).doesNotContain(TOKEN, EMAIL, SUBJECT, RESET_SECRET);
             }
         }
     }

@@ -123,6 +123,73 @@ class RankingStatsServiceTest {
         assertEquals(6L, keeper.matches());
     }
 
+    @Test
+    void preservesAllAggregatesAndNullRoleVisibilityOnTeamQueries() {
+        var history = mock(PlayerHistoryRepository.class);
+        var mixed = UUID.randomUUID();
+        var zero = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var missing = UUID.randomUUID();
+        var ids = List.of(mixed, zero, other, missing);
+        var groups = List.of(
+                fullGroup(mixed, "Delantero", 2, 3, 1, 4, 2, 1, 1),
+                fullGroup(mixed, "Ataque", 5, 4, 0, 3, 1, 2, 0),
+                fullGroup(mixed, "Sin clasificar", 1, 2, 2, 3, 0, 1, 2),
+                fullGroup(zero, "Delantero", 0, 0, 0, 1, 0, 0, 1),
+                fullGroup(other, "Defensa", 7, 8, 1, 2, 1, 0, 1));
+        when(history.summarizeRankingGoals(ids, 7L)).thenReturn(groups);
+        var recent = List.of(
+                recent(mixed, "Delantero", "VICTORIA"),
+                recent(zero, "Delantero", "EMPATE"),
+                recent(other, "Defensa", "DERROTA"),
+                recent(missing, "Ataque", "VICTORIA"));
+        when(history.findRecentRankingTeamResults(ids, 7L)).thenReturn(recent);
+        var service = new RankingStatsService(history);
+        var result = service.calculate(ids, 7L, RoleType.ATAQUE);
+        assertEquals(new RankingStatsService.Goals(8, null, 3, null,
+                List.of("VICTORIA"), null, 10, 3, 4, 3, 7, 3, 3, 1, 9, null), result.get(mixed));
+        assertEquals(new RankingStatsService.Goals(0, 0L, 0, 0L,
+                List.of("EMPATE"), List.of("EMPATE"), 1, 0, 0, 1, 1, 0, 0, 1, 0, 0L), result.get(zero));
+        assertEquals(new RankingStatsService.Goals(7, null, 1, null,
+                List.of("DERROTA"), null, 2, 1, 0, 1, 0, 0, 0, 0, 8, null), result.get(other));
+        assertFalse(result.containsKey(missing));
+        var career = service.calculate(ids, 7L, null).get(mixed);
+        assertEquals(new RankingStatsService.Goals(8, null, 3, null,
+                List.of("VICTORIA"), null, 10, 3, 4, 3, 0, 0, 0, 0, 9, null), career);
+        verify(history, times(2)).summarizeRankingGoals(ids, 7L);
+        verify(history, times(2)).findRecentRankingTeamResults(ids, 7L);
+        verifyNoMoreInteractions(history);
+    }
+
+    @Test
+    void emptyPlayerListDoesNotQueryHistory() {
+        var history = mock(PlayerHistoryRepository.class);
+        assertTrue(new RankingStatsService(history).calculate(List.of(), null, RoleType.ATAQUE).isEmpty());
+        verifyNoInteractions(history);
+    }
+
+    private PlayerHistoryRepository.RankingGoals fullGroup(UUID id, String position, long goals,
+            long assists, long mvps, long matches, long wins, long losses, long draws) {
+        var result = group(id, position, goals);
+        when(result.getAssists()).thenReturn(assists);
+        when(result.getMvps()).thenReturn(mvps);
+        when(result.getMatches()).thenReturn(matches);
+        when(result.getWins()).thenReturn(wins);
+        when(result.getLosses()).thenReturn(losses);
+        when(result.getDraws()).thenReturn(draws);
+        return result;
+    }
+
+    private PlayerHistoryRepository.RankingResult recent(UUID id, String position, String result) {
+        var item = mock(PlayerHistoryRepository.RankingResult.class);
+        when(item.getPlayerUuid()).thenReturn(id.toString());
+        when(item.getPositionName()).thenReturn(position);
+        when(item.getMatchDate()).thenReturn(java.time.LocalDateTime.of(2026, 1, 1, 12, 0));
+        when(item.getMatchId()).thenReturn(1L);
+        when(item.getResult()).thenReturn(result);
+        return item;
+    }
+
     private PlayerHistoryRepository.RankingGoals group(UUID id, String position, long goals) {
         var result = mock(PlayerHistoryRepository.RankingGoals.class);
         when(result.getPlayerUuid()).thenReturn(id);

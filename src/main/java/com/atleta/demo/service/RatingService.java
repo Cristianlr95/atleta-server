@@ -416,7 +416,7 @@ public class RatingService {
         history.setWeightedAssistPoints(weightedAssistPoints);
         
         // Bono defensivo
-        BigDecimal defensiveBonus = calculateDefensiveBonusForHistory(
+        BigDecimal defensiveBonus = RatingCalculationEngine.calculateDefensiveBonus(
                 performance.getRoleType(), performance.getGoalsConceded());
         history.setDefensiveBonus(defensiveBonus);
         
@@ -427,34 +427,6 @@ public class RatingService {
         
         // Multiplicador de prioridad
         history.setPriorityMultiplier(BigDecimal.valueOf(performance.getPriorityLevel().getMultiplier()));
-    }
-
-    /**
-     * Calcula el bono defensivo para el historial (duplica lÃ³gica del motor para auditorÃ­a).
-     */
-    private BigDecimal calculateDefensiveBonusForHistory(RoleType role, Integer goalsConceded) {
-        if (goalsConceded == null || goalsConceded < 0) {
-            return BigDecimal.ZERO;
-        }
-        
-        switch (role) {
-            case DEFENSA:
-                switch (goalsConceded) {
-                    case 0: return BigDecimal.valueOf(2.0);
-                    case 1: return BigDecimal.valueOf(1.0);
-                    case 2: return BigDecimal.valueOf(0.5);
-                    default: return BigDecimal.ZERO;
-                }
-            case ARQUERO:
-                switch (goalsConceded) {
-                    case 0: return BigDecimal.valueOf(2.5);
-                    case 1: return BigDecimal.valueOf(1.2);
-                    case 2: return BigDecimal.valueOf(0.7);
-                    default: return BigDecimal.ZERO;
-                }
-            default:
-                return BigDecimal.ZERO;
-        }
     }
 
     /**

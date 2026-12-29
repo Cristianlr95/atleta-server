@@ -167,7 +167,7 @@ public class RatingCalculationEngine {
      * Calcula el bono defensivo basado en el rol y goles recibidos.
      * Solo aplica para roles DEFENSA y ARQUERO.
      */
-    private BigDecimal calculateDefensiveBonus(RoleType role, Integer goalsConceded) {
+    static BigDecimal calculateDefensiveBonus(RoleType role, Integer goalsConceded) {
         if (goalsConceded == null || goalsConceded < 0) {
             return BigDecimal.ZERO;
         }
@@ -183,7 +183,7 @@ public class RatingCalculationEngine {
     }
 
     /** Conserva la tabla de bonos de cada rol en una única regla de goles recibidos. */
-    private BigDecimal calculateConcededBonus(int goalsConceded, double cleanSheet, double oneGoal, double twoGoals) {
+    private static BigDecimal calculateConcededBonus(int goalsConceded, double cleanSheet, double oneGoal, double twoGoals) {
         return switch (goalsConceded) {
             case 0 -> BigDecimal.valueOf(cleanSheet);
             case 1 -> BigDecimal.valueOf(oneGoal);

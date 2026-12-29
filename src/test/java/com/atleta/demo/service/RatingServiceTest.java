@@ -450,6 +450,49 @@ class RatingServiceTest {
     }
 
     @Test
+    void historyAndEngineRetainSameDefensiveBonusForEveryRoleAndGoalCount() {
+        var actualEngine = new RatingCalculationEngine();
+        when(calculationEngine.calculateNewRating(any())).thenAnswer(invocation ->
+                actualEngine.calculateNewRating(invocation.getArgument(0)));
+        when(playerRatingRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(ratingHistoryRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        for (var role : RoleType.values()) {
+            Integer[] counts = role == RoleType.DEFENSA || role == RoleType.ARQUERO
+                    ? new Integer[]{0, 1, 2, 3, Integer.MAX_VALUE} : new Integer[]{null, -1, 0, 1, 2, 3};
+            for (Integer conceded : counts) {
+                long matchId = 10L;
+                UUID playerId = UUID.randomUUID();
+                Match match = new Match();
+                match.setId(matchId);
+                PlayerProfile profile = new PlayerProfile();
+                profile.setAtletaUuid(playerId);
+                PlayerRating rating = new PlayerRating(profile, role, PriorityLevel.PRINCIPAL);
+                rating.setCurrentRating(new BigDecimal("80.00"));
+                when(matchRepository.findById(matchId)).thenReturn(Optional.of(match));
+                when(playerRatingRepository.findByPlayerProfileIdAndRoleTypeAndPriorityLevel(
+                        playerId, role, PriorityLevel.PRINCIPAL)).thenReturn(Optional.of(rating));
+                var performance = new PlayerPerformanceDto(playerId, role, PriorityLevel.PRINCIPAL,
+                        0, 0, conceded, false, MatchResultType.EMPATE);
+                ratingService.updatePlayerRatings(matchId, List.of(performance));
+                var histories = ArgumentCaptor.forClass(RatingHistory.class);
+                verify(ratingHistoryRepository).save(histories.capture());
+                BigDecimal expected = expectedDefensiveBonus(role, conceded);
+                assertEquals(expected, histories.getValue().getDefensiveBonus(), role + " / " + conceded);
+                assertEquals(new BigDecimal("80.50").add(expected).setScale(2),
+                        rating.getCurrentRating(), role + " / " + conceded);
+                org.mockito.Mockito.clearInvocations(ratingHistoryRepository);
+            }
+        }
+    }
+
+    private BigDecimal expectedDefensiveBonus(RoleType role, Integer goals) {
+        if (goals == null || goals < 0 || goals > 2) return BigDecimal.ZERO;
+        if (role == RoleType.DEFENSA) return BigDecimal.valueOf(new double[]{2.0, 1.0, 0.5}[goals]);
+        if (role == RoleType.ARQUERO) return BigDecimal.valueOf(new double[]{2.5, 1.2, 0.7}[goals]);
+        return BigDecimal.ZERO;
+    }
+
+    @Test
     void testUpdatePlayerRatings_NullMatchId_ThrowsException() {
         PlayerPerformanceDto performance = new PlayerPerformanceDto();
 

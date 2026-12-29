@@ -127,13 +127,13 @@ public class AthleteController {
             Athlete athlete = googleAuthService.authenticateWithGoogle(request.getIdToken());
             AuthResponse response = sessionLifecycleService.createSession(athlete);
 
-            logger.info("Autenticacion con Google exitosa para email: {}", athlete.getEmail());
+            logger.info("Autenticacion con Google exitosa para atleta: {}", athlete.getAtletaUuid());
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            logger.warn("Error en autenticacion con Google: {}", e.getMessage());
+            logger.warn("Error en autenticacion con Google ({})", e.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
         } catch (Exception e) {
-            logger.error("Error inesperado en autenticacion con Google", e);
+            logger.error("Error inesperado en autenticacion con Google ({})", e.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -161,7 +161,7 @@ public class AthleteController {
         try {
             sessionLifecycleService.requestPasswordReset(request.getEmail());
         } catch (RuntimeException exception) {
-            logger.error("No se pudo entregar la recuperacion de contrasena", exception);
+            logger.error("No se pudo entregar la recuperacion de contrasena ({})", exception.getClass().getSimpleName());
         }
         return ResponseEntity.accepted().build();
     }
