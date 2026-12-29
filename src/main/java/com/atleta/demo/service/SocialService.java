@@ -1034,12 +1034,7 @@ public class SocialService {
     }
 
     private Position resolvePrimaryPosition(PlayerProfile player) {
-        PlayerPosition primary = playerPositionRepository.findPrimaryPositionByPlayer(player).orElse(null);
-        if (primary != null && primary.getPosition() != null) {
-            return primary.getPosition();
-        }
-
-        return positionRepository.findAllOrderByNombre().stream().findFirst().orElse(null);
+        return LegacyMatchAssignments.primaryOrFirstPosition(player, playerPositionRepository, positionRepository);
     }
 
     private MatchTeamSide resolveTeamSide(Match match, Team team) {

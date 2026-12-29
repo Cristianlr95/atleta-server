@@ -950,50 +950,15 @@ public class MatchService {
     }
 
     private Team resolveDefaultTeamForCreator(Match match) {
-        MatchTeam localTeam = matchTeamRepository.findLocalTeamByMatch(match).orElse(null);
-        if (localTeam != null && localTeam.getTeam() != null) {
-            return localTeam.getTeam();
-        }
-
-        MatchTeam awayTeam = matchTeamRepository.findVisitingTeamByMatch(match).orElse(null);
-        if (awayTeam != null && awayTeam.getTeam() != null) {
-            return awayTeam.getTeam();
-        }
-
-        List<MatchTeam> teams = matchTeamRepository.findByMatch(match);
-        if (!teams.isEmpty() && teams.get(0).getTeam() != null) {
-            return teams.get(0).getTeam();
-        }
-
-        return null;
+        return LegacyMatchAssignments.defaultTeam(match, matchTeamRepository);
     }
 
     private Position resolveDefaultPositionForPlayer(PlayerProfile player) {
-        if (player == null) {
-            return null;
-        }
-
-        PlayerPosition primaryPosition = playerPositionRepository.findPrimaryPositionByPlayer(player).orElse(null);
-        if (primaryPosition != null && primaryPosition.getPosition() != null) {
-            return primaryPosition.getPosition();
-        }
-
-        return positionRepository.findAllOrderByNombre().stream().findFirst().orElse(null);
+        return LegacyMatchAssignments.defaultPosition(player, playerPositionRepository, positionRepository);
     }
 
     private MatchTeamSide resolveTeamSide(Match match, Team team) {
-        MatchTeam localTeam = matchTeamRepository.findLocalTeamByMatch(match).orElse(null);
-        MatchTeam awayTeam = matchTeamRepository.findVisitingTeamByMatch(match).orElse(null);
-
-        if (localTeam != null && localTeam.getTeam() != null && localTeam.getTeam().getId().equals(team.getId())) {
-            return MatchTeamSide.LOCAL;
-        }
-
-        if (awayTeam != null && awayTeam.getTeam() != null && awayTeam.getTeam().getId().equals(team.getId())) {
-            return MatchTeamSide.VISITA;
-        }
-
-        return null;
+        return LegacyMatchAssignments.teamSide(match, team, matchTeamRepository);
     }
 
 }

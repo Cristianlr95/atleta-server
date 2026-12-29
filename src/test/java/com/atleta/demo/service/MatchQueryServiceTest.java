@@ -6,6 +6,9 @@ import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.MatchEvent;
 import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.PlayerProfile;
+import com.atleta.demo.entity.PlayerPosition;
+import com.atleta.demo.enums.ClubChallengeStatus;
+import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.entity.Position;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.MatchMode;
@@ -29,6 +32,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -132,6 +138,96 @@ class MatchQueryServiceTest {
 
         assertEquals(List.of(response), responses);
         verify(matchAutomatedStatusService, never()).refreshAutomatedMatchStates();
+    }
+
+    @Test
+    void usesVisitingTeamAndPrimaryPositionWhenLocalTeamIsUnavailable() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(12L, creator);
+        Team away = team(2L, "Visita");
+        Position primary = new Position("Defensa");
+        when(matchRepository.findById(12L)).thenReturn(Optional.of(match));
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, null, true)));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, away, false)));
+        when(playerPositionRepository.findPrimaryPositionByPlayer(creator))
+                .thenReturn(Optional.of(new PlayerPosition(creator, primary, 1, 0)));
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(12L));
+
+        assertEquals(12L, queryService.getMatchById(12L).getId());
+        verify(matchPlayerRepository).save(org.mockito.ArgumentMatchers.argThat(saved ->
+                saved.getTeam() == away && saved.getPosition() == primary && saved.getPlayer() == creator
+                        && saved.getRol() == PlayerRole.CAPITAN && saved.getConfirmado()
+                        && saved.getTeamSide() == null));
+        verify(matchTeamRepository, never()).findByMatch(match);
+        verify(positionRepository, never()).findAllOrderByNombre();
+        var order = inOrder(matchTeamRepository);
+        order.verify(matchTeamRepository).findLocalTeamByMatch(match);
+        order.verify(matchTeamRepository).findVisitingTeamByMatch(match);
+    }
+
+    @Test
+    void usesFirstLegacyTeamAndFirstAlphabeticalPositionWhenPrimaryRowHasNoPosition() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(13L, creator);
+        Team first = team(3L, "A");
+        Team second = team(4L, "B");
+        Position alphabetical = new Position("Arquero");
+        when(matchRepository.findById(13L)).thenReturn(Optional.of(match));
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.empty());
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(new MatchTeam(match, null, false)));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(
+                new MatchTeam(match, first, true), new MatchTeam(match, second, false)));
+        when(playerPositionRepository.findPrimaryPositionByPlayer(creator))
+                .thenReturn(Optional.of(new PlayerPosition()));
+        when(positionRepository.findAllOrderByNombre()).thenReturn(List.of(alphabetical, new Position("Delantero")));
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(13L));
+
+        assertEquals(13L, queryService.getMatchById(13L).getId());
+        verify(matchPlayerRepository).save(org.mockito.ArgumentMatchers.argThat(saved ->
+                saved.getTeam() == first && saved.getPosition() == alphabetical));
+    }
+
+    @Test
+    void retainsFirstLegacyRowEvenIfLaterRowHasTeamWithoutCreatingParticipation() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(14L, creator);
+        Team later = team(4L, "Posterior");
+        when(matchRepository.findById(14L)).thenReturn(Optional.of(match));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(
+                new MatchTeam(match, null, true), new MatchTeam(match, later, false)));
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(14L));
+
+        assertEquals(14L, queryService.getMatchById(14L).getId());
+        verify(matchPlayerRepository, never()).save(any());
+        verify(playerPositionRepository, never()).findPrimaryPositionByPlayer(any());
+    }
+
+    @Test
+    void failsWhenResolvedTeamHasNoPrimaryOrCatalogPosition() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(15L, creator);
+        when(matchRepository.findById(15L)).thenReturn(Optional.of(match));
+        when(matchTeamRepository.findLocalTeamByMatch(match))
+                .thenReturn(Optional.of(new MatchTeam(match, team(1L, "A"), true)));
+        var ex = assertThrows(IllegalStateException.class, () -> queryService.getMatchById(15L));
+        assertEquals("No se pudo resolver una posicion para el creador del partido", ex.getMessage());
+        verify(matchPlayerRepository, never()).save(any());
+    }
+
+    @Test
+    void clubChallengeReadDoesNotCreateOrganizerParticipation() {
+        PlayerProfile creator = player("Creador");
+        Match match = match(16L, creator);
+        match.setClubChallengeStatus(ClubChallengeStatus.ACCEPTED);
+        when(matchRepository.findById(16L)).thenReturn(Optional.of(match));
+        when(matchTeamRepository.findLocalTeamByMatch(match))
+                .thenReturn(Optional.of(new MatchTeam(match, team(1L, "A"), true)));
+        when(matchResponseMapper.toMatchResponse(match)).thenReturn(response(16L));
+
+        assertEquals(16L, queryService.getMatchById(16L).getId());
+        verify(matchPlayerRepository, never()).save(any());
+        verify(matchPlayerRepository, never()).existsByMatchAndPlayer(any(), any());
+        verify(playerPositionRepository, never()).findPrimaryPositionByPlayer(any());
     }
 
     private PlayerProfile player(String alias) {

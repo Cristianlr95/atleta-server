@@ -432,6 +432,36 @@ class MatchServiceTest {
     }
 
     @Test
+    void updateLegacyTeamAssignmentsUsesResolvedDefaultTeamAndExistingOrganizer() {
+        sampleMatch.setMatchType(MatchType.INTERNAL);
+        MatchTeam home = new MatchTeam(sampleMatch, sampleTeam, true);
+        MatchPlayer existing = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, samplePosition, PlayerRole.CAPITAN);
+        existing.setConfirmado(true);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchTeamRepository.findLocalTeamByMatch(sampleMatch)).thenReturn(Optional.of(home));
+        when(matchPlayerRepository.existsByMatchAndPlayer(sampleMatch, samplePlayer)).thenReturn(true);
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of(existing));
+        when(matchTeamRepository.findByMatch(sampleMatch)).thenReturn(List.of(home));
+
+        var response = matchService.updateTeamAssignments(1L, samplePlayer.getAtletaUuid(),
+                List.of(samplePlayer.getAtletaUuid()), List.of());
+        assertNotNull(response);
+        assertEquals(MatchTeamSide.LOCAL, existing.getTeamSide());
+        verify(matchPlayerRepository).saveAll(List.of(existing));
+        verify(matchPlayerRepository, never()).save(any(MatchPlayer.class));
+        verify(matchTeamRepository, never()).findVisitingTeamByMatch(sampleMatch);
+    }
+
+    @Test
+    void clubChallengeDoesNotUseLegacyAssignmentWritePath() {
+        sampleMatch.setClubChallengeStatus(com.atleta.demo.enums.ClubChallengeStatus.ACCEPTED);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        assertThrows(AccessDeniedException.class, () -> matchService.updateTeamAssignments(1L,
+                samplePlayer.getAtletaUuid(), List.of(samplePlayer.getAtletaUuid()), List.of()));
+        verifyNoInteractions(matchTeamRepository, matchPlayerRepository, playerPositionRepository, positionRepository);
+    }
+
+    @Test
     void addTeamToMatch_TooManyTeams_ShouldThrowException() {
         // Arrange
         Long matchId = 1L;

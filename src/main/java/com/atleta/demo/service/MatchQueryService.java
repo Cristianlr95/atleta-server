@@ -3,10 +3,7 @@ package com.atleta.demo.service;
 import com.atleta.demo.dto.response.MatchEventResponse;
 import com.atleta.demo.dto.response.MatchResponse;
 import com.atleta.demo.entity.Match;
-import com.atleta.demo.entity.MatchEvent;
 import com.atleta.demo.entity.MatchPlayer;
-import com.atleta.demo.entity.MatchTeam;
-import com.atleta.demo.entity.PlayerPosition;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Position;
 import com.atleta.demo.entity.Team;
@@ -172,34 +169,10 @@ public class MatchQueryService {
     }
 
     private Team resolveDefaultTeamForCreator(Match match) {
-        MatchTeam localTeam = matchTeamRepository.findLocalTeamByMatch(match).orElse(null);
-        if (localTeam != null && localTeam.getTeam() != null) {
-            return localTeam.getTeam();
-        }
-
-        MatchTeam awayTeam = matchTeamRepository.findVisitingTeamByMatch(match).orElse(null);
-        if (awayTeam != null && awayTeam.getTeam() != null) {
-            return awayTeam.getTeam();
-        }
-
-        List<MatchTeam> teams = matchTeamRepository.findByMatch(match);
-        if (!teams.isEmpty() && teams.get(0).getTeam() != null) {
-            return teams.get(0).getTeam();
-        }
-
-        return null;
+        return LegacyMatchAssignments.defaultTeam(match, matchTeamRepository);
     }
 
     private Position resolveDefaultPositionForPlayer(PlayerProfile player) {
-        if (player == null) {
-            return null;
-        }
-
-        PlayerPosition primaryPosition = playerPositionRepository.findPrimaryPositionByPlayer(player).orElse(null);
-        if (primaryPosition != null && primaryPosition.getPosition() != null) {
-            return primaryPosition.getPosition();
-        }
-
-        return positionRepository.findAllOrderByNombre().stream().findFirst().orElse(null);
+        return LegacyMatchAssignments.defaultPosition(player, playerPositionRepository, positionRepository);
     }
 }

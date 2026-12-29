@@ -25,6 +25,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
@@ -165,6 +166,95 @@ class MatchFinalScoreServiceTest {
 
         assertEquals(0, match.getFinalScoreLocal());
         assertEquals(1, match.getFinalScoreAway());
+    }
+
+    @Test
+    void legacyParticipantTeamPrecedesContradictoryEventTeam() {
+        Match match = new Match();
+        Team home = team(1L);
+        Team away = team(2L);
+        PlayerProfile scorer = player();
+        MatchTeam local = new MatchTeam(match, home, true);
+        MatchTeam visiting = new MatchTeam(match, away, false);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, away, scorer, true)));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer))
+                .thenReturn(Optional.of(matchPlayer(match, home, scorer, null)));
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(local));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(visiting));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(local, visiting));
+
+        service.applyFinalScoreSnapshot(match);
+        assertEquals(1, match.getFinalScoreLocal());
+        assertEquals(0, match.getFinalScoreAway());
+        verify(matchTeamRepository).findLocalTeamByMatch(match);
+        verify(matchTeamRepository).findVisitingTeamByMatch(match);
+    }
+
+    @Test
+    void preservesLocalPrecedenceForLegacyDuplicateClubAcrossSides() {
+        Match match = new Match();
+        Team club = team(1L);
+        PlayerProfile scorer = player();
+        MatchTeam local = new MatchTeam(match, club, true);
+        MatchTeam visiting = new MatchTeam(match, club, false);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, club, scorer, true)));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer)).thenReturn(Optional.empty());
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(local));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(visiting));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(local, visiting));
+        service.applyFinalScoreSnapshot(match);
+        assertEquals(1, match.getFinalScoreLocal());
+        assertEquals(0, match.getFinalScoreAway());
+    }
+
+    @Test
+    void usesEventTeamWhenLegacyParticipantTeamCannotResolveAndLocalRowLacksTeam() {
+        Match match = new Match();
+        Team away = team(2L);
+        PlayerProfile scorer = player();
+        MatchTeam local = new MatchTeam(match, null, true);
+        MatchTeam visiting = new MatchTeam(match, away, false);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, away, scorer, true)));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer))
+                .thenReturn(Optional.of(matchPlayer(match, team(3L), scorer, null)));
+        when(matchTeamRepository.findLocalTeamByMatch(match)).thenReturn(Optional.of(local));
+        when(matchTeamRepository.findVisitingTeamByMatch(match)).thenReturn(Optional.of(visiting));
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(local, visiting));
+
+        service.applyFinalScoreSnapshot(match);
+        assertEquals(0, match.getFinalScoreLocal());
+        assertEquals(1, match.getFinalScoreAway());
+        verify(matchTeamRepository, org.mockito.Mockito.times(2)).findLocalTeamByMatch(match);
+        verify(matchTeamRepository, org.mockito.Mockito.times(2)).findVisitingTeamByMatch(match);
+    }
+
+    @Test
+    void withoutAssignedTeamsStillUpdatesMatchScoreButDoesNotSaveEmptyTeamList() {
+        Match match = new Match();
+        Team club = team(1L);
+        PlayerProfile scorer = player();
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, club, scorer, true)));
+        when(matchPlayerRepository.findByMatchAndPlayer(match, scorer))
+                .thenReturn(Optional.of(matchPlayer(match, club, scorer, MatchTeamSide.LOCAL)));
+        service.applyFinalScoreSnapshot(match);
+        assertEquals(1, match.getFinalScoreLocal());
+        assertEquals(0, match.getFinalScoreAway());
+        verify(matchTeamRepository, never()).saveAll(anyList());
+        verify(matchTeamRepository, never()).findLocalTeamByMatch(any());
+        verify(matchTeamRepository, never()).findVisitingTeamByMatch(any());
+    }
+
+    @Test
+    void rejectsUnknownInternalSideWhenParticipantRowDoesNotExist() {
+        Match match = new Match();
+        match.setMatchType(MatchType.INTERNAL);
+        PlayerProfile scorer = player();
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match))
+                .thenReturn(List.of(goal(match, team(1L), scorer, true)));
+        var ex = assertThrows(IllegalArgumentException.class, () -> service.applyFinalScoreSnapshot(match));
+        assertEquals("No se puede cerrar el partido: gol confirmado sin lado identificable", ex.getMessage());
+        verify(matchTeamRepository, never()).findLocalTeamByMatch(any());
+        verify(matchTeamRepository, never()).saveAll(anyList());
     }
 
     private MatchEvent goal(Match match, Team team, PlayerProfile player, boolean confirmed) {
