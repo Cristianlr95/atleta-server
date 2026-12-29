@@ -20,10 +20,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.HttpMessageConverterExtractor;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,27 +42,38 @@ class GoogleTokenTransportContractTest {
     private final SessionLifecycleService sessions = mock(SessionLifecycleService.class);
     private final GoogleAuthService google = new GoogleAuthService(repository);
     private final AthleteController controller = new AthleteController(mock(AthleteService.class), google, sessions);
-    private final Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
     private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+    private final List<LoggerState> capturedLoggers = List.of(
+            LoggerState.capture(GoogleAuthService.class),
+            LoggerState.capture(AthleteController.class),
+            LoggerState.capture(RestTemplate.class),
+            LoggerState.capture(HttpMessageConverterExtractor.class)
+    );
     private MockRestServiceServer server;
-    private Level previousLevel;
 
     @BeforeEach
     void setup() {
         ReflectionTestUtils.setField(google, "googleClientId", "fixture-audience");
         RestTemplate restTemplate = (RestTemplate) ReflectionTestUtils.getField(google, "restTemplate");
         server = MockRestServiceServer.bindTo(restTemplate).build();
-        previousLevel = root.getLevel();
-        root.setLevel(Level.DEBUG);
+        // The Spring test profile sets package logger levels to WARN and can be
+        // initialized by an earlier test. Setting only ROOT cannot override them.
         logs.start();
-        root.addAppender(logs);
+        capturedLoggers.forEach(state -> {
+            state.logger().setLevel(Level.DEBUG);
+            state.logger().setAdditive(false);
+            state.logger().addAppender(logs);
+        });
     }
 
     @AfterEach
     void teardown() {
-        root.detachAppender(logs);
+        capturedLoggers.forEach(state -> {
+            state.logger().detachAppender(logs);
+            state.logger().setLevel(state.level());
+            state.logger().setAdditive(state.additive());
+        });
         logs.stop();
-        root.setLevel(previousLevel);
     }
 
     @Test
@@ -134,12 +147,29 @@ class GoogleTokenTransportContractTest {
     }
 
     private void assertNoCredentialsInLogs() {
-        assertThat(logs.list).isNotEmpty();
+        // Prove actual DEBUG transport and controller logging were observed, so
+        // a disabled/misconfigured logger cannot create a vacuous passing test.
+        assertThat(logs.list).anySatisfy(event -> {
+            assertThat(event.getLoggerName()).isEqualTo(RestTemplate.class.getName());
+            assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
+            assertThat(event.getFormattedMessage()).isEqualTo("HTTP POST " + URL);
+        });
+        assertThat(logs.list).anySatisfy(event -> {
+            assertThat(event.getLoggerName()).isEqualTo(AthleteController.class.getName());
+            assertThat(event.getFormattedMessage()).isEqualTo("Intento de autenticacion con Google");
+        });
         for (ILoggingEvent event : logs.list) {
             assertThat(event.getFormattedMessage()).doesNotContain(TOKEN);
             if (event.getThrowableProxy() != null) {
                 assertThat(ThrowableProxyUtil.asString(event.getThrowableProxy())).doesNotContain(TOKEN);
             }
+        }
+    }
+
+    private record LoggerState(Logger logger, Level level, boolean additive) {
+        static LoggerState capture(Class<?> type) {
+            Logger logger = (Logger) LoggerFactory.getLogger(type);
+            return new LoggerState(logger, logger.getLevel(), logger.isAdditive());
         }
     }
 }
