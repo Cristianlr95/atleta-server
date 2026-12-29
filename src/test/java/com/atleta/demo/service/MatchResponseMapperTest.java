@@ -19,6 +19,14 @@ import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.util.ArrayList;
+import java.util.stream.LongStream;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -34,6 +42,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class MatchResponseMapperTest {
 
     @Mock
@@ -113,6 +122,81 @@ class MatchResponseMapperTest {
         assertEquals(PlayerRole.CAPITAN, response.getPlayers().get(1).getRol());
         assertEquals(EventType.GOL, response.getEvents().get(0).getEventType());
         assertEquals("Asistente", response.getEvents().get(0).getAssistPlayer().getAlias());
+    }
+
+    @Test
+    void batchMatchesSingularJsonIncludingLegacyCaptainAndClubRoster() {
+        PlayerProfile creator = player("Creador");
+        PlayerProfile striker = player("Delantero");
+        Match legacy = new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now().plusDays(1), creator);
+        legacy.setId(10L);
+        Match club = new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now().plusDays(1), creator);
+        club.setId(11L);
+        club.setClubChallengeStatus(com.atleta.demo.enums.ClubChallengeStatus.ACCEPTED);
+        Team home = team(1L, "Local", creator);
+        MatchTeam registered = new MatchTeam(legacy, home, true);
+        registered.setId(100L);
+        Position position = new Position("Delantero");
+        position.setId(7L);
+        MatchPlayer player = new MatchPlayer(legacy, home, striker, position, PlayerRole.JUGADOR);
+        player.setId(200L);
+        MatchEvent event = new MatchEvent(legacy, EventType.GOL, striker, home, creator, creator);
+        event.setId(300L);
+        when(matchTeamRepository.findByMatch(legacy)).thenReturn(List.of(registered));
+        when(matchPlayerRepository.findByMatch(legacy)).thenReturn(List.of(player));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(legacy)).thenReturn(List.of(event));
+        when(matchTeamRepository.findByMatch(club)).thenReturn(List.of());
+        when(matchPlayerRepository.findByMatch(club)).thenReturn(List.of());
+        when(matchEventRepository.findByMatchOrderByCreatedAt(club)).thenReturn(List.of());
+        List<Match> input = List.of(club, legacy, club);
+        List<Long> ids = List.of(11L, 10L);
+        when(matchTeamRepository.findByMatchIdIn(ids)).thenReturn(List.of(registered));
+        when(matchPlayerRepository.findByMatchIdIn(ids)).thenReturn(List.of(player));
+        when(matchEventRepository.findByMatchIdsOrderByCreatedAt(ids)).thenReturn(List.of(event));
+        ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule());
+        List<MatchResponse> expected = input.stream().map(mapper::toMatchResponse).toList();
+        List<MatchResponse> actual = mapper.toMatchResponses(input);
+        assertEquals(json.valueToTree(expected), json.valueToTree(actual));
+        assertEquals(List.of(11L, 10L, 11L), actual.stream().map(MatchResponse::getId).toList());
+        assertTrue(actual.get(0).getPlayers().isEmpty());
+        assertEquals(-10L, actual.get(1).getPlayers().get(1).getId());
+        assertEquals(1, actual.get(1).getEvents().get(0).getSchemaVersion());
+        assertEquals(event.getRegisteredAt(), actual.get(1).getEvents().get(0).getCreatedAt());
+        verify(matchTeamRepository).findByMatchIdIn(ids);
+        verify(matchPlayerRepository).findByMatchIdIn(ids);
+        verify(matchEventRepository).findByMatchIdsOrderByCreatedAt(ids);
+    }
+
+    @Test
+    void emptyBatchNeedsNoRepositoryCalls() {
+        assertTrue(mapper.toMatchResponses(List.of()).isEmpty());
+        verifyNoInteractions(matchTeamRepository, matchPlayerRepository, matchEventRepository, matchStatusPolicy);
+    }
+
+    @Test
+    void batchChunksDistinctIdsAndDoesNotReuseMutableResponses() {
+        List<Match> matches = new ArrayList<>(LongStream.rangeClosed(1, 251).mapToObj(id -> {
+            Match match = new Match();
+            match.setId(id);
+            return match;
+        }).toList());
+        matches.add(matches.get(0));
+        List<Long> first = LongStream.rangeClosed(1, 250).boxed().toList();
+        List<Long> last = List.of(251L);
+        List<MatchResponse> responses = mapper.toMatchResponses(matches);
+        assertEquals(252, responses.size());
+        assertEquals(251L, responses.get(250).getId());
+        assertEquals(1L, responses.get(251).getId());
+        org.junit.jupiter.api.Assertions.assertNotSame(responses.get(0), responses.get(251));
+        verify(matchTeamRepository).findByMatchIdIn(first);
+        verify(matchTeamRepository).findByMatchIdIn(last);
+        verify(matchPlayerRepository).findByMatchIdIn(first);
+        verify(matchPlayerRepository).findByMatchIdIn(last);
+        verify(matchEventRepository).findByMatchIdsOrderByCreatedAt(first);
+        verify(matchEventRepository).findByMatchIdsOrderByCreatedAt(last);
+        verify(matchTeamRepository, never()).findByMatch(any());
+        verify(matchPlayerRepository, never()).findByMatch(any());
+        verify(matchEventRepository, never()).findByMatchOrderByCreatedAt(any());
     }
 
     private PlayerProfile player(String alias) {

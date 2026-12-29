@@ -3,6 +3,7 @@ package com.atleta.demo.service;
 import com.atleta.demo.dto.response.MatchEventResponse;
 import com.atleta.demo.dto.response.MatchResponse;
 import com.atleta.demo.entity.Match;
+import com.atleta.demo.entity.MatchPlayer;
 import com.atleta.demo.entity.MatchEvent;
 import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.PlayerProfile;
@@ -107,8 +108,8 @@ class MatchQueryServiceTest {
         when(matchPlayerRepository.existsByMatchAndPlayer(creatorOnlyMatch, creator)).thenReturn(false);
         when(playerPositionRepository.findPrimaryPositionByPlayer(creator)).thenReturn(Optional.empty());
         when(positionRepository.findAllOrderByNombre()).thenReturn(List.of(position));
-        when(matchResponseMapper.toMatchResponse(match)).thenReturn(firstResponse);
-        when(matchResponseMapper.toMatchResponse(creatorOnlyMatch)).thenReturn(secondResponse);
+        when(matchResponseMapper.toMatchResponses(List.of(match, creatorOnlyMatch)))
+                .thenReturn(List.of(firstResponse, secondResponse));
 
         List<MatchResponse> responses = queryService.getMatchesByPlayerOrCreator(creator.getAtletaUuid());
 
@@ -248,6 +249,7 @@ class MatchQueryServiceTest {
         when(matchRepository.findByTeam(team)).thenReturn(List.of(match));
         when(matchPlayerRepository.existsByMatchAndPlayer(match, creator)).thenReturn(true);
         when(matchResponseMapper.toMatchResponse(match)).thenReturn(result);
+        when(matchResponseMapper.toMatchResponses(List.of(match))).thenReturn(List.of(result));
 
         assertEquals(result, queryService.getMatchById(17L));
         assertEquals(List.of(result), queryService.getAllMatches());
@@ -278,13 +280,16 @@ class MatchQueryServiceTest {
                 .thenReturn(Optional.of(new MatchTeam(repair, home, true)));
         when(playerPositionRepository.findPrimaryPositionByPlayer(creator))
                 .thenReturn(Optional.of(new PlayerPosition(creator, primary, 1, 0)));
-        when(matchResponseMapper.toMatchResponse(any(Match.class)))
-                .thenAnswer(invocation -> response(invocation.<Match>getArgument(0).getId()));
+        when(matchResponseMapper.toMatchResponses(List.of(existing, challenge, orphan, repair)))
+                .thenReturn(List.of(response(18L), response(19L), response(20L), response(21L)));
 
         assertEquals(List.of(18L, 19L, 20L, 21L), queryService.getAllMatches().stream().map(MatchResponse::getId).toList());
         verify(matchPlayerRepository).save(org.mockito.ArgumentMatchers.argThat(saved ->
                 saved.getMatch() == repair && saved.getPlayer() == creator && saved.getTeam() == home
                         && saved.getPosition() == primary && saved.getConfirmado() && saved.getRol() == PlayerRole.CAPITAN));
+        org.mockito.InOrder repairBeforeMapping = org.mockito.Mockito.inOrder(matchPlayerRepository, matchResponseMapper);
+        repairBeforeMapping.verify(matchPlayerRepository).save(any(MatchPlayer.class));
+        repairBeforeMapping.verify(matchResponseMapper).toMatchResponses(List.of(existing, challenge, orphan, repair));
         verify(matchTeamRepository).findLocalTeamByMatch(repair);
         verify(matchTeamRepository, times(1)).findLocalTeamByMatch(any());
         verify(matchTeamRepository, never()).findVisitingTeamByMatch(any());

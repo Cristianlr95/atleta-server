@@ -23,12 +23,16 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 public class MatchResponseMapper {
 
     private static final long MATCH_PLAY_WINDOW_HOURS = 1;
+    private static final int MATCH_BATCH_SIZE = 250;
 
     private final MatchTeamRepository matchTeamRepository;
     private final MatchPlayerRepository matchPlayerRepository;
@@ -46,6 +50,43 @@ public class MatchResponseMapper {
     }
 
     public MatchResponse toMatchResponse(Match match) {
+        return toMatchResponse(match, isClosePending(match),
+                matchTeamRepository.findByMatch(match),
+                matchPlayerRepository.findByMatch(match),
+                matchEventRepository.findByMatchOrderByCreatedAt(match));
+    }
+
+    /** Loads each child collection separately; input order and repeated match IDs are preserved. */
+    public List<MatchResponse> toMatchResponses(List<Match> matches) {
+        List<Long> ids = matches.stream().map(Match::getId).distinct().toList();
+        Map<Long, List<MatchTeam>> teams = loadByMatch(ids,
+                matchTeamRepository::findByMatchIdIn, MatchTeam::getMatch);
+        Map<Long, List<MatchPlayer>> players = loadByMatch(ids,
+                matchPlayerRepository::findByMatchIdIn, MatchPlayer::getMatch);
+        Map<Long, List<MatchEvent>> events = loadByMatch(ids,
+                matchEventRepository::findByMatchIdsOrderByCreatedAt, MatchEvent::getMatch);
+        return matches.stream().map(match -> toMatchResponse(match, isClosePending(match),
+                teams.getOrDefault(match.getId(), List.of()),
+                players.getOrDefault(match.getId(), List.of()),
+                events.getOrDefault(match.getId(), List.of())))
+                .collect(Collectors.toList());
+    }
+
+    private <T> Map<Long, List<T>> loadByMatch(List<Long> ids,
+                                               Function<List<Long>, List<T>> loader,
+                                               Function<T, Match> matchOf) {
+        Map<Long, List<T>> result = new HashMap<>();
+        for (int offset = 0; offset < ids.size(); offset += MATCH_BATCH_SIZE) {
+            List<Long> chunk = ids.subList(offset, Math.min(offset + MATCH_BATCH_SIZE, ids.size()));
+            for (T row : loader.apply(chunk)) {
+                result.computeIfAbsent(matchOf.apply(row).getId(), ignored -> new ArrayList<>()).add(row);
+            }
+        }
+        return result;
+    }
+
+    private MatchResponse toMatchResponse(Match match, boolean closePending, List<MatchTeam> matchTeams,
+                                          List<MatchPlayer> players, List<MatchEvent> events) {
         MatchResponse response = new MatchResponse();
         response.setId(match.getId());
         response.setModalidad(match.getModalidad());
@@ -72,7 +113,7 @@ public class MatchResponseMapper {
         response.setValidationReason(match.getValidationReason());
         response.setFinalScoreLocal(match.getFinalScoreLocal());
         response.setFinalScoreAway(match.getFinalScoreAway());
-        response.setClosePending(isClosePending(match));
+        response.setClosePending(closePending);
         response.setMvpVotingClosedAt(match.getMvpVotingClosedAt());
         response.setCreatedAt(match.getCreatedAt());
 
@@ -84,12 +125,10 @@ public class MatchResponseMapper {
             response.setMvpUser(toPlayerProfileResponse(match.getMvpUser()));
         }
 
-        List<MatchTeam> matchTeams = matchTeamRepository.findByMatch(match);
         response.setMatchTeams(matchTeams.stream()
                 .map(this::toMatchTeamResponse)
                 .collect(Collectors.toList()));
 
-        List<MatchPlayer> players = matchPlayerRepository.findByMatch(match);
         List<MatchPlayerResponse> playerResponses = players.stream()
                 .map(this::toMatchPlayerResponse)
                 .collect(Collectors.toCollection(ArrayList::new));
@@ -111,7 +150,6 @@ public class MatchResponseMapper {
 
         response.setPlayers(playerResponses);
 
-        List<MatchEvent> events = matchEventRepository.findByMatchOrderByCreatedAt(match);
         response.setEvents(events.stream()
                 .map(this::toMatchEventResponse)
                 .collect(Collectors.toList()));

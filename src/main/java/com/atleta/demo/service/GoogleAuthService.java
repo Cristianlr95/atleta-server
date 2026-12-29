@@ -5,11 +5,18 @@ import com.atleta.demo.repository.AthleteRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
-import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpMessageConverterExtractor;
+import org.springframework.web.client.RestClientResponseException;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -21,7 +28,7 @@ import java.util.Optional;
 public class GoogleAuthService {
 
     private static final Logger logger = LoggerFactory.getLogger(GoogleAuthService.class);
-    private static final String GOOGLE_TOKEN_INFO_URL = "https://oauth2.googleapis.com/tokeninfo?id_token=";
+    private static final URI GOOGLE_TOKEN_INFO_URL = URI.create("https://oauth2.googleapis.com/tokeninfo");
 
     private final AthleteRepository athleteRepository;
     private final RestTemplate restTemplate;
@@ -45,9 +52,7 @@ public class GoogleAuthService {
         logger.debug("Validando token de Google");
         
         try {
-            String url = GOOGLE_TOKEN_INFO_URL + idToken;
-            @SuppressWarnings("unchecked")
-            Map<String, Object> tokenInfo = restTemplate.getForObject(url, Map.class);
+            Map<String, Object> tokenInfo = requestTokenInfo(idToken);
             
             if (tokenInfo == null) {
                 throw new IllegalArgumentException("Token de Google inválido");
@@ -56,8 +61,7 @@ public class GoogleAuthService {
             // Verificar que el token es para nuestra aplicación
             String audience = (String) tokenInfo.get("aud");
             if (googleClientId != null && !googleClientId.isEmpty() && !googleClientId.equals(audience)) {
-                logger.warn("Token de Google no es para esta aplicación. Expected: {}, Got: {}", 
-                           googleClientId, audience);
+                logger.warn("Token de Google no es para esta aplicación");
                 throw new IllegalArgumentException("Token de Google no es para esta aplicación");
             }
             
@@ -74,13 +78,29 @@ public class GoogleAuthService {
             logger.debug("Token de Google validado exitosamente para email: {}", tokenInfo.get("email"));
             return tokenInfo;
             
-        } catch (HttpClientErrorException e) {
-            logger.error("Error validando token de Google: {}", e.getMessage());
-            throw new IllegalArgumentException("Token de Google inválido: " + e.getMessage());
+        } catch (RestClientResponseException e) {
+            // Never propagate or log provider response bodies, URLs or exception messages:
+            // providers and proxies can reflect a submitted credential.
+            logger.error("Error validando token de Google (HTTP {})", e.getStatusCode().value());
+            throw new IllegalArgumentException("Token de Google inválido");
         } catch (Exception e) {
-            logger.error("Error inesperado validando token de Google", e);
-            throw new IllegalArgumentException("Error validando token de Google: " + e.getMessage());
+            logger.error("Error inesperado validando token de Google ({})", e.getClass().getSimpleName());
+            throw new IllegalArgumentException("Error validando token de Google");
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> requestTokenInfo(String idToken) {
+        // Google tokeninfo accepts form POST. Write the body explicitly so RestTemplate's
+        // standard HttpEntity request callback cannot print the submitted token at DEBUG.
+        byte[] form = ("id_token=" + URLEncoder.encode(idToken, StandardCharsets.UTF_8))
+                .getBytes(StandardCharsets.UTF_8);
+        return restTemplate.execute(GOOGLE_TOKEN_INFO_URL, HttpMethod.POST, request -> {
+            request.getHeaders().setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+            request.getHeaders().setAccept(List.of(MediaType.APPLICATION_JSON));
+            request.getHeaders().setContentLength(form.length);
+            request.getBody().write(form);
+        }, new HttpMessageConverterExtractor<>(Map.class, restTemplate.getMessageConverters()));
     }
 
     /**

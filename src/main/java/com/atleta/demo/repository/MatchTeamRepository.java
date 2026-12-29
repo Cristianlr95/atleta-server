@@ -28,6 +28,8 @@ public interface MatchTeamRepository extends JpaRepository<MatchTeam, Long> {
      */
     List<MatchTeam> findByMatch(Match match);
 
+    List<MatchTeam> findByMatchIdIn(List<Long> matchIds);
+
     /**
      * Busca todos los partidos donde ha participado un equipo
      * @param team Equipo

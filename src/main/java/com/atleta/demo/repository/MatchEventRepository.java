@@ -33,6 +33,9 @@ public interface MatchEventRepository extends JpaRepository<MatchEvent, Long> {
     @Query("SELECT me FROM MatchEvent me WHERE me.match = :match ORDER BY me.createdAt ASC")
     List<MatchEvent> findByMatchOrderByCreatedAt(@Param("match") Match match);
 
+    @Query("SELECT me FROM MatchEvent me WHERE me.match.id IN :matchIds ORDER BY me.createdAt ASC")
+    List<MatchEvent> findByMatchIdsOrderByCreatedAt(@Param("matchIds") List<Long> matchIds);
+
     /**
      * Busca todos los eventos de un jugador específico
      * @param player Perfil del jugador

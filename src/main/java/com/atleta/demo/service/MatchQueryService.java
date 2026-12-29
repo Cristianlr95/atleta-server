@@ -72,19 +72,13 @@ public class MatchQueryService {
     @Transactional
     public List<MatchResponse> getAllMatches() {
         matchAutomatedStatusService.refreshAutomatedMatchStates();
-        return matchRepository.findAll().stream()
-                .peek(this::ensureCreatorParticipation)
-                .map(matchResponseMapper::toMatchResponse)
-                .collect(Collectors.toList());
+        return repairAndMap(matchRepository.findAll());
     }
 
     @Transactional
     public List<MatchResponse> getUpcomingMatches() {
         matchAutomatedStatusService.refreshAutomatedMatchStates();
-        return matchRepository.findUpcomingMatches().stream()
-                .peek(this::ensureCreatorParticipation)
-                .map(matchResponseMapper::toMatchResponse)
-                .collect(Collectors.toList());
+        return repairAndMap(matchRepository.findUpcomingMatches());
     }
 
     @Transactional
@@ -93,10 +87,7 @@ public class MatchQueryService {
         PlayerProfile player = playerProfileRepository.findById(playerUuid)
                 .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + playerUuid));
 
-        return matchRepository.findByPlayer(player).stream()
-                .peek(this::ensureCreatorParticipation)
-                .map(matchResponseMapper::toMatchResponse)
-                .collect(Collectors.toList());
+        return repairAndMap(matchRepository.findByPlayer(player));
     }
 
     @Transactional
@@ -116,10 +107,7 @@ public class MatchQueryService {
             mergedById.put(match.getId(), match);
         }
 
-        return mergedById.values().stream()
-                .peek(this::ensureCreatorParticipation)
-                .map(matchResponseMapper::toMatchResponse)
-                .collect(Collectors.toList());
+        return repairAndMap(List.copyOf(mergedById.values()));
     }
 
     @Transactional
@@ -128,10 +116,7 @@ public class MatchQueryService {
         Team team = teamRepository.findById(teamId)
                 .orElseThrow(() -> new IllegalArgumentException("Equipo no encontrado: " + teamId));
 
-        return matchRepository.findByTeam(team).stream()
-                .peek(this::ensureCreatorParticipation)
-                .map(matchResponseMapper::toMatchResponse)
-                .collect(Collectors.toList());
+        return repairAndMap(matchRepository.findByTeam(team));
     }
 
     @Transactional(readOnly = true)
@@ -142,6 +127,11 @@ public class MatchQueryService {
         return matchEventRepository.findByMatchOrderByCreatedAt(match).stream()
                 .map(matchResponseMapper::toMatchEventResponse)
                 .collect(Collectors.toList());
+    }
+
+    private List<MatchResponse> repairAndMap(List<Match> matches) {
+        matches.forEach(this::ensureCreatorParticipation);
+        return matchResponseMapper.toMatchResponses(matches);
     }
 
     private void ensureCreatorParticipation(Match match) {

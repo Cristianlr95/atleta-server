@@ -30,6 +30,8 @@ public interface MatchPlayerRepository extends JpaRepository<MatchPlayer, Long> 
      */
     List<MatchPlayer> findByMatch(Match match);
 
+    List<MatchPlayer> findByMatchIdIn(List<Long> matchIds);
+
     /**
      * Busca todos los partidos donde ha participado un jugador
      * @param player Perfil del jugador
