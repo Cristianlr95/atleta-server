@@ -116,7 +116,7 @@ public class MatchPostMatchRatingService {
                 }
             }
 
-            PlayerPerformanceDto performance = collectPlayerPerformance(matchPlayer, matchEvents, playerResult, matchTeams);
+            PlayerPerformanceDto performance = collectPlayerPerformance(matchPlayer, matchEvents, playerResult, matchTeams, ClubMatchPolicy.applies(match));
             if (internalMatch) {
                 boolean visiting = matchPlayer.getTeamSide() == MatchTeamSide.VISITA;
                 performance.setMatchResult(visiting
@@ -196,7 +196,7 @@ public class MatchPostMatchRatingService {
     private PlayerPerformanceDto collectPlayerPerformance(MatchPlayer matchPlayer,
                                                           List<MatchEvent> matchEvents,
                                                           MatchResultType matchResult,
-                                                          List<MatchTeam> matchTeams) {
+                                                          List<MatchTeam> matchTeams, boolean clubChallenge) {
         UUID playerUuid = matchPlayer.getPlayer().getAtletaUuid();
 
         int goalsScored = (int) matchEvents.stream()
@@ -214,7 +214,9 @@ public class MatchPostMatchRatingService {
 
         boolean wasMvp = false;
         int playerContributions = goalsScored + assistsMade;
-        if (playerContributions > 0) {
+        // New club matches elect MVP only through eligible participant votes after finalization.
+        // A scorer and assister can tie in contributions; do not fabricate two MVP ratings.
+        if (!clubChallenge && playerContributions > 0) {
             wasMvp = isPlayerMvp(playerUuid, matchEvents);
         }
 
