@@ -178,7 +178,16 @@ class ClubMatchWorkflowIntegrationTest {
         assertTrue(histories.findByMatchAndPlayer(match, away.get(6)).isEmpty());
         for (PlayerProfile profile : home.subList(1,7)) assertTrue(histories.findByMatchAndPlayer(match, profile).isPresent());
         for (PlayerProfile profile : away.subList(0,6)) assertTrue(histories.findByMatchAndPlayer(match, profile).isPresent());
+        PlayerHistory scorerHistory = histories.findByMatchAndPlayer(match, home.get(1)).orElseThrow();
+        PlayerHistory helperHistory = histories.findByMatchAndPlayer(match, home.get(2)).orElseThrow();
+        assertEquals(1, scorerHistory.getGoles());
+        assertEquals(0, scorerHistory.getAsistencias());
+        assertEquals(0, helperHistory.getGoles());
+        assertEquals(1, helperHistory.getAsistencias());
+        assertNull(match.getMvpUser(), "MVP must not be automatically inferred from tied contributions");
         mvc.perform(body(post(url + "/mvp/vote"), hc, Map.of("votedUserId", scorer))).andExpect(status().isBadRequest());
+        mvc.perform(body(post(url + "/mvp/vote"), scorer, Map.of("votedUserId", hc))).andExpect(status().isBadRequest());
+        mvc.perform(body(post(url + "/mvp/vote"), helper, Map.of("votedUserId", scorer))).andExpect(status().isOk());
     }
 
     private List<PlayerProfile> squad(String prefix) {
