@@ -555,8 +555,13 @@ public class MatchController {
      */
     @DeleteMapping("/events/{eventId}")
     public ResponseEntity<Void> rejectPendingClubEvent(@PathVariable Long eventId, @AuthenticationPrincipal Jwt jwt) {
-        matchService.rejectPendingClubEvent(eventId, AuthenticatedUserUtils.currentUserUuid(jwt));
-        return ResponseEntity.noContent().build();
+        try {
+            matchService.rejectPendingClubEvent(eventId, AuthenticatedUserUtils.currentUserUuid(jwt));
+            return ResponseEntity.noContent().build();
+        } catch (IllegalArgumentException ex) {
+            if (ex.getMessage().contains("no encontrado")) return ResponseEntity.notFound().build();
+            return ResponseEntity.badRequest().build();
+        }
     }
 
     @PutMapping("/events/{eventId}/confirm")

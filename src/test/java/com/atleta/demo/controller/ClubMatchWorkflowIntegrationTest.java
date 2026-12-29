@@ -47,13 +47,12 @@ class ClubMatchWorkflowIntegrationTest {
     @Autowired MatchInviteRepository invitations;
     @Autowired MatchPlayerRepository players;
     @Autowired PlayerHistoryRepository histories;
-    @Autowired MatchEventRepository events;
     MockMvc mvc;
     Position position;
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+        mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).alwaysDo(org.springframework.test.web.servlet.result.MockMvcResultHandlers.print()).build();
         position = positions.findByNombre("Delantero").orElseGet(() -> positions.save(new Position("Delantero")));
     }
 
@@ -65,7 +64,7 @@ class ClubMatchWorkflowIntegrationTest {
         Team awayTeam = club("QA7 Visita", away);
         UUID hc = home.get(0).getAtletaUuid(), ac = away.get(0).getAtletaUuid();
         Map<String, Object> payload = Map.of(
-                "match", Map.of("modalidad", "CINCO_VS_CINCO", "matchType", "FRIENDLY",
+                "match", Map.of("creadorUuid", hc, "modalidad", "CINCO_VS_CINCO", "matchType", "FRIENDLY",
                         "categoriaGenero", "SOLO_HOMBRES", "fechaHoraProgramada", LocalDateTime.now().plusDays(1).toString()),
                 "teamId", homeTeam.getId(), "awayTeamId", awayTeam.getId(), "targetUuids", ids(home.subList(1,7)));
 
