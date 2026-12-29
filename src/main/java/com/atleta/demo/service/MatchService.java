@@ -925,7 +925,12 @@ public class MatchService {
         MatchPlayer creatorParticipation = new MatchPlayer(match, team, match.getCreador(), position, PlayerRole.CAPITAN);
         creatorParticipation.setConfirmado(true);
         if (match.getMatchType() != MatchType.INTERNAL) {
-            creatorParticipation.setTeamSide(resolveTeamSide(match, team));
+            // The associated team was already loaded (or just appended in addTeamToMatch).
+            // Reuse it instead of querying local/visitor again.
+            match.getMatchTeams().stream()
+                    .filter(assigned -> assigned.getTeam() != null && team.getId().equals(assigned.getTeam().getId()))
+                    .findFirst().ifPresent(assigned -> creatorParticipation.setTeamSide(Boolean.TRUE.equals(assigned.getEsLocal())
+                            ? MatchTeamSide.LOCAL : MatchTeamSide.VISITA));
         }
         matchPlayerRepository.save(creatorParticipation);
     }
