@@ -1,6 +1,7 @@
 package com.atleta.demo.dto.response;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 public class FieldLocationResponse {
@@ -14,6 +15,16 @@ public class FieldLocationResponse {
     private Boolean activo;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    // Origin and verification describe the record, not the availability of a time slot.
+    private String source;
+    private String sourceId;
+    private String sourceUrl;
+    private LocalDate sourceDate;
+    private String verification;
+    private String access;
+    private String availability = "UNKNOWN";
+
 
     public FieldLocationResponse() {
     }
@@ -31,6 +42,24 @@ public class FieldLocationResponse {
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
+
+    public void describeProvenance(String source, String sourceId, String sourceUrl, LocalDate sourceDate,
+                                   String verification, String access) {
+        this.source = source;
+        this.sourceId = sourceId;
+        this.sourceUrl = sourceUrl;
+        this.sourceDate = sourceDate;
+        this.verification = verification;
+        this.access = access;
+    }
+
+    public String getSource() { return source; }
+    public String getSourceId() { return sourceId; }
+    public String getSourceUrl() { return sourceUrl; }
+    public LocalDate getSourceDate() { return sourceDate; }
+    public String getVerification() { return verification; }
+    public String getAccess() { return access; }
+    public String getAvailability() { return availability; }
 
     public Long getId() {
         return id;

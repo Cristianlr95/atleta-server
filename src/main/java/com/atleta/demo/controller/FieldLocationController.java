@@ -3,6 +3,7 @@ package com.atleta.demo.controller;
 import com.atleta.demo.dto.request.CreateFieldLocationRequest;
 import com.atleta.demo.dto.request.UpdateFieldLocationRequest;
 import com.atleta.demo.dto.response.FieldLocationResponse;
+import com.atleta.demo.dto.response.FieldLocationPageResponse;
 import com.atleta.demo.service.FieldLocationService;
 import com.atleta.demo.security.AuthenticatedUserUtils;
 import io.swagger.v3.oas.annotations.Operation;
@@ -31,12 +32,44 @@ public class FieldLocationController {
     }
 
     @GetMapping
-    @Operation(summary = "Listar canchas", description = "Lista canchas por ciudad y/o estado activo")
+    @Operation(summary = "Listar canchas", description = "Compatibilidad anterior: lista canchas propias y legadas. Para el catálogo nacional use /search.")
     public ResponseEntity<List<FieldLocationResponse>> getFieldLocations(
             @RequestParam(required = false) String ciudad,
             @RequestParam(required = false) Boolean soloActivas) {
 
         return ResponseEntity.ok(fieldLocationService.getFieldLocations(ciudad, soloActivas));
+    }
+
+    @GetMapping("/search")
+    @Operation(summary = "Buscar canchas paginadas", description = "Catálogo nacional; no confirma disponibilidad para reservar.")
+    public ResponseEntity<FieldLocationPageResponse> searchCatalog(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String ciudad,
+            @RequestParam(required = false) Boolean soloActivas,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        if ((q != null && q.length() > 160) || (ciudad != null && ciudad.length() > 120)
+                || page < 0 || page > 1000 || size < 1 || size > 50) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseEntity.ok(fieldLocationService.searchCatalog(q, ciudad, soloActivas, page, size));
+    }
+
+    @GetMapping("/{id}")
+    @Operation(summary = "Consultar cancha por ID", description = "Incluye referencias históricas a canchas inactivas.")
+    public ResponseEntity<FieldLocationResponse> getFieldLocation(@PathVariable Long id) {
+        return fieldLocationService.getFieldLocation(id).map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/nearby")
+    @Operation(summary = "Resolver cancha próxima a coordenadas", description = "Máximo 120 metros; sin garantía de acceso o reserva.")
+    public ResponseEntity<FieldLocationResponse> nearestField(@RequestParam double lat, @RequestParam double lng) {
+        if (!Double.isFinite(lat) || !Double.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+            return ResponseEntity.badRequest().build();
+        }
+        return fieldLocationService.getNearestField(lat, lng).map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     @PostMapping

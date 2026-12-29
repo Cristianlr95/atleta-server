@@ -10,6 +10,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Entity
@@ -18,6 +19,23 @@ public class FieldLocation extends BaseEntity {
 
     @Column(name = "creator_uuid", updatable = false)
     private UUID creatorUuid;
+
+    @Column(name = "osm_type", updatable = false, length = 8)
+    private String osmType;
+
+    @Column(name = "osm_id", updatable = false)
+    private Long osmId;
+
+    @Column(name = "osm_source_date", updatable = false)
+    private LocalDate osmSourceDate;
+
+    @Column(name = "osm_access", updatable = false, length = 16)
+    private String osmAccess;
+
+    public String getOsmType() { return osmType; }
+    public Long getOsmId() { return osmId; }
+    public LocalDate getOsmSourceDate() { return osmSourceDate; }
+    public String getOsmAccess() { return osmAccess; }
 
     public UUID getCreatorUuid() { return creatorUuid; }
     public void setCreatorUuid(UUID creatorUuid) { this.creatorUuid = creatorUuid; }
