@@ -11,6 +11,7 @@ import com.atleta.demo.repository.MatchTeamRepository;
 import com.atleta.demo.repository.PlayerPositionRepository;
 import com.atleta.demo.repository.PositionRepository;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.*;
 
+// This suite depends on fresh repository mocks for each independent lookup contract.
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class LegacyMatchAssignmentsTest {
     private final Match match = new Match();
     private final MatchTeamRepository teams = mock(MatchTeamRepository.class);
