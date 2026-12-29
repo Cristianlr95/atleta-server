@@ -109,6 +109,32 @@ class JwtAuthenticationIntegrationTest {
     }
 
     @Test
+    void authenticatedAthleteCannotEnumeratePrivateAccountDirectory() throws Exception {
+        String token = loginAndExtractToken();
+        String[] paths = {
+            "/api/v1/athletes/by-email/secure@example.com",
+            "/api/v1/athletes/by-email/missing@example.com",
+            "/api/v1/athletes/email-exists/secure@example.com",
+            "/api/v1/athletes/email-exists/missing@example.com",
+            "/api/v1/athletes/search?nombre=Secure",
+            "/api/v1/athletes/registered-after?fecha=2026-01-01T00:00:00"
+        };
+        for (String path : paths) {
+            mockMvc.perform(get(path).header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        }
+        // Account owners retain their normal data route and their own email.
+        mockMvc.perform(get("/api/v1/athletes/" + athleteUuid).header("Authorization", "Bearer " + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.email").value("secure@example.com"));
+        // Existing discovery route remains protected but available to users.
+        mockMvc.perform(get("/api/v1/player-profiles/search")
+                .param("nombre", "Secure")
+                .header("Authorization", "Bearer " + token))
+            .andExpect(status().isOk());
+    }
+
+    @Test
     void ratingsLeaderboardRejectsMissingToken() throws Exception {
         mockMvc.perform(get("/api/v1/ratings/leaderboard"))
             .andExpect(status().isUnauthorized());

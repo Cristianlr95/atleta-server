@@ -112,29 +112,25 @@ GET /api/v1/athletes/{atletaUuid}
 Authorization: Bearer <token>
 ```
 
-#### Obtener Atleta por Email
-```http
-GET /api/v1/athletes/by-email/{email}
-Authorization: Bearer <token>
-```
+#### Directorio privado de cuentas (deshabilitado en R11)
 
-#### Buscar Atletas por Nombre
-```http
-GET /api/v1/athletes/search?nombre={texto}
-Authorization: Bearer <token>
-```
+Las consultas históricas de cuentas por correo o nombre y el listado por fecha exponían
+correos personales a cualquier atleta autenticado. R11 bloquea estas cuatro rutas
+para usuarios autenticados (403) y anónimos (401), incluso mediante HEAD:
 
-#### Verificar si Email Existe
-```http
-GET /api/v1/athletes/email-exists/{email}
-Authorization: Bearer <token>
-```
+- `GET /api/v1/athletes/by-email/{email}`
+- `GET /api/v1/athletes/search?nombre={texto}`
+- `GET /api/v1/athletes/email-exists/{email}`
+- `GET /api/v1/athletes/registered-after?fecha={yyyy-MM-ddTHH:mm:ss}`
 
-#### Obtener Atletas Registrados Después de una Fecha
-```http
-GET /api/v1/athletes/registered-after?fecha={yyyy-MM-ddTHH:mm:ss}
-Authorization: Bearer <token>
-```
+El propietario mantiene acceso a sus datos mediante `GET /api/v1/athletes/{atletaUuid}`.
+Para buscar deportistas utilizar `GET /api/v1/player-profiles/search`, que no devuelve
+el correo de la cuenta. El registro, inicio de sesión y recuperación no cambian.
+Estas rutas históricas no son consumidas por la app R10 revisada; un cliente externo
+que dependiera de ellas necesitaría migración. No se habilita un rol administrativo
+implícito. Cambio aislado, pendiente de validación y autorización de despliegue.
+La existencia de cuentas todavía puede inferirse por otros contratos, como el 409
+de registro; no se declara eliminado todo riesgo de enumeración.
 
 #### Obtener Total de Atletas
 ```http

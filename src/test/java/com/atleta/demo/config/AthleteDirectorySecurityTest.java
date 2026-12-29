@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // Actual application security chain; the probe would respond 204 if authorization failed open.
@@ -38,6 +39,7 @@ class AthleteDirectorySecurityTest {
     void ordinaryAuthenticatedAthleteCannotAccessPrivateDirectory(String path) throws Exception {
         mvc.perform(get(path).with(jwt())).andExpect(status().isForbidden());
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(head(path).with(jwt())).andExpect(status().isForbidden());
     }
 
     @ParameterizedTest

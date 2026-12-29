@@ -99,6 +99,13 @@ public class SecurityConfig {
                     .requestMatchers("/uploads/**").permitAll()
                     .requestMatchers("/actuator/health").permitAll()
                     .requestMatchers("/actuator/health/**").permitAll()
+                    // Legacy account directory returns private email data. Sports discovery uses
+                    // player profiles; there is no authorized administrative directory role.
+                    .requestMatchers(
+                        "/api/v1/athletes/by-email/**",
+                        "/api/v1/athletes/email-exists/**",
+                        "/api/v1/athletes/search",
+                        "/api/v1/athletes/registered-after").denyAll()
                     // Competitive rewards are computed by server-side services, never by client writes.
                     .requestMatchers(HttpMethod.POST,
                         "/api/v1/ratings/update",
