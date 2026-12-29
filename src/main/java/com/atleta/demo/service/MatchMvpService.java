@@ -135,6 +135,23 @@ public class MatchMvpService {
         response.setClosesAt(closesAt);
         response.setOpen(LocalDateTime.now().isBefore(closesAt) && match.getMvpUser() == null);
 
+        response.setCandidates(toCandidates(candidatesByUuid));
+        response.setTotalRecordedVotes(votes.stream().map(vote -> vote.getVoter().getAtletaUuid()).distinct().count());
+
+        Map<UUID, Long> tally = tallyVotes(votes, voterUserId, response);
+        List<MatchMvpResponse.MvpTallyItemResponse> tallyItems = toSortedTally(tally, candidatesByUuid);
+        // Do not reveal the live ranking (including through direct API calls).
+        response.setTally(response.isOpen() ? List.of() : tallyItems);
+
+        if (match.getMvpUser() != null) {
+            response.setWinnerUserId(match.getMvpUser().getAtletaUuid());
+            response.setWinnerAlias(match.getMvpUser().getAlias());
+        }
+
+        return response;
+    }
+
+    private List<MatchMvpResponse.MvpCandidateResponse> toCandidates(Map<UUID, PlayerProfile> candidatesByUuid) {
         List<MatchMvpResponse.MvpCandidateResponse> candidates = new ArrayList<>();
         for (PlayerProfile profile : candidatesByUuid.values()) {
             MatchMvpResponse.MvpCandidateResponse candidate = new MatchMvpResponse.MvpCandidateResponse();
@@ -142,9 +159,10 @@ public class MatchMvpService {
             candidate.setAlias(profile.getAlias());
             candidates.add(candidate);
         }
-        response.setCandidates(candidates);
-        response.setTotalRecordedVotes(votes.stream().map(vote -> vote.getVoter().getAtletaUuid()).distinct().count());
+        return candidates;
+    }
 
+    private Map<UUID, Long> tallyVotes(List<MatchMvpVote> votes, UUID voterUserId, MatchMvpResponse response) {
         Map<UUID, Long> tally = new HashMap<>();
         for (MatchMvpVote vote : votes) {
             UUID votedUuid = vote.getVotedUser().getAtletaUuid();
@@ -153,7 +171,11 @@ public class MatchMvpService {
                 response.setMyVote(votedUuid);
             }
         }
+        return tally;
+    }
 
+    private List<MatchMvpResponse.MvpTallyItemResponse> toSortedTally(
+            Map<UUID, Long> tally, Map<UUID, PlayerProfile> candidatesByUuid) {
         List<MatchMvpResponse.MvpTallyItemResponse> tallyItems = new ArrayList<>();
         for (Map.Entry<UUID, Long> entry : tally.entrySet()) {
             MatchMvpResponse.MvpTallyItemResponse item = new MatchMvpResponse.MvpTallyItemResponse();
@@ -164,15 +186,7 @@ public class MatchMvpService {
             tallyItems.add(item);
         }
         tallyItems.sort(Comparator.comparingLong(MatchMvpResponse.MvpTallyItemResponse::getVotes).reversed());
-        // Do not reveal the live ranking (including through direct API calls).
-        response.setTally(response.isOpen() ? List.of() : tallyItems);
-
-        if (match.getMvpUser() != null) {
-            response.setWinnerUserId(match.getMvpUser().getAtletaUuid());
-            response.setWinnerAlias(match.getMvpUser().getAlias());
-        }
-
-        return response;
+        return tallyItems;
     }
 
     private Match getMatchOrThrow(Long matchId) {
@@ -272,45 +286,29 @@ public class MatchMvpService {
         if (tied.isEmpty()) {
             return null;
         }
+        if (tied.size() == 1) {
+            return tied.getFirst();
+        }
 
+        Comparator<TieBreakScore> order = Comparator.comparingInt(TieBreakScore::xp)
+                .thenComparingInt(TieBreakScore::goals)
+                .thenComparing(score -> score.playerId().toString(), Comparator.reverseOrder());
         return tied.stream()
-                .max((a, b) -> {
-                    PlayerProfile playerA = playerProfileRepository.findById(a).orElse(null);
-                    PlayerProfile playerB = playerProfileRepository.findById(b).orElse(null);
-                    int xpA = getMatchXp(match, playerA);
-                    int xpB = getMatchXp(match, playerB);
-                    if (xpA != xpB) {
-                        return Integer.compare(xpA, xpB);
-                    }
-
-                    int goalsA = getMatchGoals(match, playerA);
-                    int goalsB = getMatchGoals(match, playerB);
-                    if (goalsA != goalsB) {
-                        return Integer.compare(goalsA, goalsB);
-                    }
-
-                    return b.toString().compareTo(a.toString());
-                })
+                .map(id -> loadTieBreakScore(match, id))
+                .max(order)
+                .map(TieBreakScore::playerId)
                 .orElse(null);
     }
 
-    private int getMatchXp(Match match, PlayerProfile player) {
-        if (player == null) {
-            return 0;
-        }
-        return playerHistoryRepository.findByMatchAndPlayer(match, player)
-                .map(PlayerHistory::getXpGanada)
-                .orElse(0);
+    private TieBreakScore loadTieBreakScore(Match match, UUID playerId) {
+        var history = playerProfileRepository.findById(playerId)
+                .flatMap(player -> playerHistoryRepository.findByMatchAndPlayer(match, player));
+        int xp = history.map(PlayerHistory::getXpGanada).orElse(0);
+        int goals = history.map(PlayerHistory::getGoles).orElse(0);
+        return new TieBreakScore(playerId, xp, goals);
     }
 
-    private int getMatchGoals(Match match, PlayerProfile player) {
-        if (player == null) {
-            return 0;
-        }
-        return playerHistoryRepository.findByMatchAndPlayer(match, player)
-                .map(PlayerHistory::getGoles)
-                .orElse(0);
-    }
+    private record TieBreakScore(UUID playerId, int xp, int goals) {}
 
     private void applyMvpBonusXpIfEnabled(Match match, PlayerProfile winner) {
         if (!mvpXpBonusEnabled || match == null || winner == null) {

@@ -188,6 +188,68 @@ class MatchRosterPolicyTest {
         assertEquals("En convocatoria solo mujeres no se permiten hombres en los equipos", exception.getMessage());
     }
 
+    @Test
+    void externalAssignmentsPreserveLegacyFallbacksAndHomePrecedence() {
+        Match match = new Match();
+        match.setMatchType(MatchType.FRIENDLY);
+        Team home = new Team();
+        home.setId(8L);
+        Team away = new Team();
+        away.setId(9L);
+        MatchPlayer row = matchPlayer(player(GenderType.MASCULINO));
+        row.setTeam(home);
+        UUID id = row.getPlayer().getAtletaUuid();
+        // Legacy/incomplete match team metadata has always been left to the caller.
+        for (List<MatchTeam> teams : java.util.Arrays.<List<MatchTeam>>asList(
+                null, List.of(), List.of(new MatchTeam(match, home, true)),
+                List.of(new MatchTeam(match, null, true), new MatchTeam(match, away, false)),
+                List.of(new MatchTeam(match, new Team(), true), new MatchTeam(match, away, false)),
+                List.of(new MatchTeam(match, home, true), new MatchTeam(match, home, false)))) {
+            match.setMatchTeams(teams);
+            assertDoesNotThrow(() -> policy.validateExternalMembershipAssignments(
+                    match, List.of(row), Set.of(), Set.of(id)));
+        }
+        // Unknown side metadata is ignored, the first true/false row is definitive,
+        // and the original home-first behavior is retained for overlapping inputs.
+        match.setMatchTeams(List.of(new MatchTeam(match, away, null),
+                new MatchTeam(match, home, true), new MatchTeam(match, away, false)));
+        assertDoesNotThrow(() -> policy.validateExternalMembershipAssignments(match, List.of(row), Set.of(id), Set.of(id)));
+        assertDoesNotThrow(() -> policy.validateExternalMembershipAssignments(match, List.of(row), Set.of(), Set.of()));
+        var wrongSide = assertThrows(IllegalArgumentException.class,
+                () -> policy.validateExternalMembershipAssignments(match, List.of(row), Set.of(), Set.of(id)));
+        assertEquals("Los planteles de los clubes definen local y visita", wrongSide.getMessage());
+        row.setTeam(null);
+        assertThrows(IllegalArgumentException.class,
+                () -> policy.validateExternalMembershipAssignments(match, List.of(row), Set.of(id), Set.of()));
+    }
+
+    @Test
+    void genderCategoriesPreserveBothSidesAndUnknownCategory() {
+        MatchPlayer woman = matchPlayer(player(GenderType.FEMENINO));
+        MatchPlayer man = matchPlayer(player(GenderType.MASCULINO));
+        UUID womanId = woman.getPlayer().getAtletaUuid();
+        UUID manId = man.getPlayer().getAtletaUuid();
+        List<MatchPlayer> players = List.of(woman, man);
+        assertDoesNotThrow(() -> policy.validateGenderAssignmentRules(null, players, Set.of(womanId), Set.of(manId)));
+        Match unset = matchWithCategory(null);
+        assertDoesNotThrow(() -> policy.validateGenderAssignmentRules(unset, players, Set.of(womanId), Set.of(manId)));
+        Match women = matchWithCategory(MatchGenderCategory.SOLO_MUJERES);
+        assertDoesNotThrow(() -> policy.validateGenderAssignmentRules(women, players, Set.of(womanId), Set.of()));
+        assertThrows(IllegalArgumentException.class, () -> policy.validateGenderAssignmentRules(women, players, Set.of(womanId), Set.of(manId)));
+        Match men = matchWithCategory(MatchGenderCategory.SOLO_HOMBRES);
+        assertDoesNotThrow(() -> policy.validateGenderAssignmentRules(men, players, Set.of(), Set.of(manId)));
+        var exception = assertThrows(IllegalArgumentException.class,
+                () -> policy.validateGenderAssignmentRules(men, players, Set.of(), Set.of(womanId)));
+        assertEquals("En convocatoria solo hombres no se permiten mujeres en los equipos", exception.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> policy.validateGenderAssignmentRules(men, players, Set.of(womanId), Set.of()));
+        Match mixed = matchWithCategory(MatchGenderCategory.MIXTO);
+        MatchPlayer anotherMan = matchPlayer(player(GenderType.MASCULINO));
+        assertThrows(IllegalArgumentException.class,
+                () -> policy.validateGenderAssignmentRules(mixed, List.of(woman, man, anotherMan), Set.of(womanId),
+                        Set.of(manId, anotherMan.getPlayer().getAtletaUuid())));
+    }
+
     private Match matchWithCategory(MatchGenderCategory category) {
         Match match = new Match();
         match.setCategoriaGenero(category);

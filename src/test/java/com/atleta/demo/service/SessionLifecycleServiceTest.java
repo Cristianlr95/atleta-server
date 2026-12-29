@@ -27,7 +27,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -103,7 +105,7 @@ class SessionLifecycleServiceTest {
 
     @Test
     void passwordResetDoesNotRevealUnknownEmailToDeliveryLayer() {
-        when(athletes.findByEmailIgnoreCase("missing@atleta.test")).thenReturn(Optional.empty());
+        when(athletes.findByEmailIgnoreCaseForUpdate("missing@atleta.test")).thenReturn(Optional.empty());
 
         service.requestPasswordReset("MISSING@atleta.test");
 
@@ -112,36 +114,44 @@ class SessionLifecycleServiceTest {
 
     @Test
     void passwordResetInvalidatesPreviousTokenAndDeliversNewOpaqueToken() {
-        when(athletes.findByEmailIgnoreCase("player@atleta.test")).thenReturn(Optional.of(athlete));
+        when(athletes.findByEmailIgnoreCaseForUpdate("player@atleta.test")).thenReturn(Optional.of(athlete));
 
         service.requestPasswordReset("PLAYER@atleta.test");
 
-        verify(resetTokens).invalidateAllByAthleteUuid(any(), any());
-        verify(resetTokens).save(any(PasswordResetToken.class));
-        verify(delivery).sendResetLink(anyString(), anyString(), any());
+        var order = inOrder(athletes, resetTokens, delivery);
+        order.verify(athletes).findByEmailIgnoreCaseForUpdate("player@atleta.test");
+        order.verify(resetTokens).invalidateAllByAthleteUuid(any(), any());
+        order.verify(resetTokens).save(any(PasswordResetToken.class));
+        order.verify(delivery).sendResetLink(anyString(), anyString(), any());
     }
 
     @Test
     void confirmingPasswordResetConsumesTokenAndRevokesAllSessions() {
         PasswordResetToken token = new PasswordResetToken(
                 athlete, "hash", Instant.now().plusSeconds(60), Instant.now());
-        when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.of(token));
+        when(resetTokens.findAthleteUuidByTokenHash(anyString())).thenReturn(Optional.of(athlete.getAtletaUuid()));
         when(athletes.findByIdForUpdate(athlete.getAtletaUuid())).thenReturn(Optional.of(athlete));
+        when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.of(token));
         when(passwordEncoder.encode("new-password")).thenReturn("new-hash");
 
         service.confirmPasswordReset("raw-token", "new-password");
 
         assertThat(token.getUsedAt()).isNotNull();
         assertThat(athlete.getPasswordHash()).isEqualTo("new-hash");
-        verify(refreshSessions).revokeAllByAthleteUuid(any(), any());
-        verify(athletes).save(athlete);
+        var order = inOrder(resetTokens, athletes, refreshSessions);
+        order.verify(resetTokens).findAthleteUuidByTokenHash(anyString());
+        order.verify(athletes).findByIdForUpdate(athlete.getAtletaUuid());
+        order.verify(resetTokens).findByTokenHash(anyString());
+        order.verify(resetTokens).invalidateAllByAthleteUuid(any(), any());
+        order.verify(refreshSessions).revokeAllByAthleteUuid(any(), any());
+        order.verify(athletes).save(athlete);
     }
 
     @Test
     void rejectsPasswordResetForDeletedAccountWithoutChangingCredentials() {
         var token = new PasswordResetToken(athlete, "hash", Instant.now().plusSeconds(60), Instant.now());
         athlete.setDeletedAt(LocalDateTime.now());
-        when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.of(token));
+        when(resetTokens.findAthleteUuidByTokenHash(anyString())).thenReturn(Optional.of(athlete.getAtletaUuid()));
         when(athletes.findByIdForUpdate(athlete.getAtletaUuid())).thenReturn(Optional.of(athlete));
 
         assertThatThrownBy(() -> service.confirmPasswordReset("raw-token", "new-password"))
@@ -150,5 +160,69 @@ class SessionLifecycleServiceTest {
         assertThat(token.getUsedAt()).isNull();
         assertThat(athlete.getPasswordHash()).isEqualTo("hash");
         verify(refreshSessions, never()).revokeAllByAthleteUuid(any(), any());
+        verify(resetTokens, never()).findByTokenHash(anyString());
+    }
+
+    @Test
+    void passwordResetSkipsOAuthOnlyAccount() {
+        athlete.setPasswordHash(null);
+        when(athletes.findByEmailIgnoreCaseForUpdate("player@atleta.test")).thenReturn(Optional.of(athlete));
+
+        service.requestPasswordReset("player@atleta.test");
+
+        verifyNoInteractions(resetTokens, delivery);
+    }
+
+    @Test
+    void passwordResetSkipsDeletedAccount() {
+        athlete.setDeletedAt(LocalDateTime.now());
+        when(athletes.findByEmailIgnoreCaseForUpdate("player@atleta.test")).thenReturn(Optional.of(athlete));
+
+        service.requestPasswordReset("player@atleta.test");
+
+        verifyNoInteractions(resetTokens, delivery);
+    }
+
+    @Test
+    void invalidatedTokenCannotResetPasswordAfterTakingAthleteLock() {
+        PasswordResetToken token = new PasswordResetToken(athlete, "hash", Instant.now().plusSeconds(60), Instant.now());
+        token.markUsed(Instant.now());
+        when(resetTokens.findAthleteUuidByTokenHash(anyString())).thenReturn(Optional.of(athlete.getAtletaUuid()));
+        when(athletes.findByIdForUpdate(athlete.getAtletaUuid())).thenReturn(Optional.of(athlete));
+        when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.of(token));
+
+        assertThatThrownBy(() -> service.confirmPasswordReset("raw-token", "new-password"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Token de recuperacion expirado o utilizado");
+
+        verifyNoInteractions(passwordEncoder, refreshSessions);
+        verify(athletes, never()).save(any());
+    }
+
+    @Test
+    void expiredTokenCannotResetPasswordAfterTakingAthleteLock() {
+        PasswordResetToken token = new PasswordResetToken(athlete, "hash", Instant.now().minusSeconds(1), Instant.now().minusSeconds(60));
+        when(resetTokens.findAthleteUuidByTokenHash(anyString())).thenReturn(Optional.of(athlete.getAtletaUuid()));
+        when(athletes.findByIdForUpdate(athlete.getAtletaUuid())).thenReturn(Optional.of(athlete));
+        when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.of(token));
+
+        assertThatThrownBy(() -> service.confirmPasswordReset("raw-token", "new-password"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Token de recuperacion expirado o utilizado");
+
+        verifyNoInteractions(passwordEncoder, refreshSessions);
+        verify(athletes, never()).save(any());
+    }
+
+    @Test
+    void missingTokenDoesNotAcquireAthleteLock() {
+        when(resetTokens.findAthleteUuidByTokenHash(anyString())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.confirmPasswordReset("missing-token", "new-password"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Token de recuperacion invalido");
+
+        verifyNoInteractions(athletes, passwordEncoder, refreshSessions);
+        verify(resetTokens, never()).findByTokenHash(anyString());
     }
 }

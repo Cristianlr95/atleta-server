@@ -36,6 +36,10 @@ public interface AthleteRepository extends JpaRepository<Athlete, UUID> {
 
     Optional<Athlete> findByEmailIgnoreCase(String email);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Athlete a WHERE LOWER(a.email) = LOWER(:email)")
+    Optional<Athlete> findByEmailIgnoreCaseForUpdate(@Param("email") String email);
+
     /**
      * Busca un atleta por su Google ID
      * @param googleId ID único de Google

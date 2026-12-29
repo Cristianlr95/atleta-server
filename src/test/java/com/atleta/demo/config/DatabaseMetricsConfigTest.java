@@ -102,6 +102,31 @@ class DatabaseMetricsConfigTest {
     }
 
     @Test
+    void preservesEachGaugeQueryAndIndependentNullOrErrorFallback() {
+        when(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_profiles WHERE trust_score > 0", Integer.class))
+            .thenReturn(null);
+        when(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM teams", Integer.class))
+            .thenReturn(7);
+        when(jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT player_id) FROM player_positions", Integer.class))
+            .thenReturn(9);
+        when(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "CREADO"))
+            .thenReturn(2);
+        when(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "INICIADO"))
+            .thenThrow(new RuntimeException("unavailable"));
+        when(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "FINALIZADO"))
+            .thenReturn(11);
+
+        databaseMetricsConfig.handleApplicationReady(mock(ApplicationReadyEvent.class));
+
+        assertThat(meterRegistry.find("atleta.athletes.active").gauge().value()).isZero();
+        assertThat(meterRegistry.find("atleta.teams.total").gauge().value()).isEqualTo(7);
+        assertThat(meterRegistry.find("atleta.players.with_positions").gauge().value()).isEqualTo(9);
+        assertThat(meterRegistry.find("atleta.matches.created").gauge().value()).isEqualTo(2);
+        assertThat(meterRegistry.find("atleta.matches.started").gauge().value()).isZero();
+        assertThat(meterRegistry.find("atleta.matches.finished").gauge().value()).isEqualTo(11);
+    }
+
+    @Test
     void shouldConfigureMeterRegistryCustomizer() {
         // When
         var customizer = databaseMetricsConfig.metricsCommonTags();

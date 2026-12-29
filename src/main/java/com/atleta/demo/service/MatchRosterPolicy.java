@@ -4,7 +4,6 @@ import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.MatchPlayer;
 import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.enums.GenderType;
-import com.atleta.demo.enums.MatchGenderCategory;
 import com.atleta.demo.enums.MatchMode;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.MatchType;
@@ -42,22 +41,30 @@ public class MatchRosterPolicy {
         if (match.getMatchType() == MatchType.INTERNAL || match.getMatchTeams() == null) {
             return;
         }
-        MatchTeam home = match.getMatchTeams().stream()
-                .filter(team -> Boolean.TRUE.equals(team.getEsLocal())).findFirst().orElse(null);
-        MatchTeam away = match.getMatchTeams().stream()
-                .filter(team -> Boolean.FALSE.equals(team.getEsLocal())).findFirst().orElse(null);
-        if (home == null || away == null || home.getTeam() == null || away.getTeam() == null
-                || home.getTeam().getId() == null || away.getTeam().getId() == null
-                || home.getTeam().getId().equals(away.getTeam().getId())) {
+        Long homeTeamId = findAssignedClubId(match.getMatchTeams(), true);
+        Long awayTeamId = findAssignedClubId(match.getMatchTeams(), false);
+        if (homeTeamId == null || awayTeamId == null || homeTeamId.equals(awayTeamId)) {
             return;
         }
+
         for (MatchPlayer row : players) {
-            UUID id = row.getPlayer().getAtletaUuid();
-            Long expectedTeam = homeSet.contains(id) ? home.getTeam().getId()
-                    : awaySet.contains(id) ? away.getTeam().getId() : null;
-            if (expectedTeam != null && (row.getTeam() == null || !expectedTeam.equals(row.getTeam().getId()))) {
-                throw new IllegalArgumentException("Los planteles de los clubes definen local y visita");
-            }
+            validateAssignedClub(row, homeSet, awaySet, homeTeamId, awayTeamId);
+        }
+    }
+
+    private Long findAssignedClubId(List<MatchTeam> teams, boolean local) {
+        MatchTeam assigned = teams.stream()
+                .filter(team -> Boolean.valueOf(local).equals(team.getEsLocal()))
+                .findFirst().orElse(null);
+        return assigned == null || assigned.getTeam() == null ? null : assigned.getTeam().getId();
+    }
+
+    private void validateAssignedClub(MatchPlayer row, Set<UUID> homeSet, Set<UUID> awaySet,
+                                      Long homeTeamId, Long awayTeamId) {
+        UUID id = row.getPlayer().getAtletaUuid();
+        Long expectedTeam = homeSet.contains(id) ? homeTeamId : awaySet.contains(id) ? awayTeamId : null;
+        if (expectedTeam != null && (row.getTeam() == null || !expectedTeam.equals(row.getTeam().getId()))) {
+            throw new IllegalArgumentException("Los planteles de los clubes definen local y visita");
         }
     }
 
@@ -100,19 +107,23 @@ public class MatchRosterPolicy {
 
         GenderCounts counts = countAssignedGenders(players, homeSet, awaySet);
 
-        if (match.getCategoriaGenero() == MatchGenderCategory.SOLO_MUJERES
-                && (counts.homeMen > 0 || counts.awayMen > 0)) {
-            throw new IllegalArgumentException("En convocatoria solo mujeres no se permiten hombres en los equipos");
+        switch (match.getCategoriaGenero()) {
+            case SOLO_MUJERES -> validateExcludedGender(counts.homeMen, counts.awayMen,
+                    "En convocatoria solo mujeres no se permiten hombres en los equipos");
+            case SOLO_HOMBRES -> validateExcludedGender(counts.homeWomen, counts.awayWomen,
+                    "En convocatoria solo hombres no se permiten mujeres en los equipos");
+            case MIXTO -> validateMixedBalance(counts);
         }
+    }
 
-        if (match.getCategoriaGenero() == MatchGenderCategory.SOLO_HOMBRES
-                && (counts.homeWomen > 0 || counts.awayWomen > 0)) {
-            throw new IllegalArgumentException("En convocatoria solo hombres no se permiten mujeres en los equipos");
+    private void validateExcludedGender(int homeCount, int awayCount, String message) {
+        if (homeCount > 0 || awayCount > 0) {
+            throw new IllegalArgumentException(message);
         }
+    }
 
-        if (match.getCategoriaGenero() == MatchGenderCategory.MIXTO
-                && (Math.abs(counts.homeWomen - counts.homeMen) > 1
-                || Math.abs(counts.awayWomen - counts.awayMen) > 1)) {
+    private void validateMixedBalance(GenderCounts counts) {
+        if (Math.abs(counts.homeWomen - counts.homeMen) > 1 || Math.abs(counts.awayWomen - counts.awayMen) > 1) {
             throw new IllegalArgumentException(
                     "En convocatoria mixta cada equipo debe quedar balanceado por genero (diferencia maxima de 1)"
             );

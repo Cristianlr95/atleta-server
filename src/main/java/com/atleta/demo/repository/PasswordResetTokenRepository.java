@@ -13,6 +13,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface PasswordResetTokenRepository extends JpaRepository<PasswordResetToken, UUID> {
+    @Query("select token.athlete.atletaUuid from PasswordResetToken token where token.tokenHash = :tokenHash")
+    Optional<UUID> findAthleteUuidByTokenHash(@Param("tokenHash") String tokenHash);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<PasswordResetToken> findByTokenHash(String tokenHash);
 

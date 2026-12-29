@@ -14,6 +14,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
+import java.util.function.Supplier;
 
 /**
  * Configuración de métricas personalizadas para la base de datos Atleta.
@@ -75,88 +76,32 @@ public class DatabaseMetricsConfig {
      * Registra métricas específicas del dominio Atleta.
      */
     private void registerCustomDatabaseMetrics() {
-        // Gauge para atletas activos (con trust_score > 0)
-        Gauge.builder("atleta.athletes.active", this, DatabaseMetricsConfig::getActiveAthletesCount)
-            .description("Número de atletas activos en el sistema")
-            .register(meterRegistry);
+        registerCountMetric("atleta.athletes.active", "Número de atletas activos en el sistema",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(*) FROM player_profiles WHERE trust_score > 0", Integer.class));
 
-        // Gauge para partidos por estado
-        Gauge.builder("atleta.matches.created", this, config -> config.getMatchesByStatus("CREADO"))
-            .description("Número de partidos en estado CREADO")
-            .register(meterRegistry);
+        registerCountMetric("atleta.matches.created", "Número de partidos en estado CREADO",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "CREADO"));
+        registerCountMetric("atleta.matches.started", "Número de partidos en estado INICIADO",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "INICIADO"));
+        registerCountMetric("atleta.matches.finished", "Número de partidos en estado FINALIZADO",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(*) FROM matches WHERE estado = ?", Integer.class, "FINALIZADO"));
 
-        Gauge.builder("atleta.matches.started", this, config -> config.getMatchesByStatus("INICIADO"))
-            .description("Número de partidos en estado INICIADO")
-            .register(meterRegistry);
-
-        Gauge.builder("atleta.matches.finished", this, config -> config.getMatchesByStatus("FINALIZADO"))
-            .description("Número de partidos en estado FINALIZADO")
-            .register(meterRegistry);
-
-        // Gauge para equipos activos
-        Gauge.builder("atleta.teams.total", this, DatabaseMetricsConfig::getTotalTeamsCount)
-            .description("Número total de equipos registrados")
-            .register(meterRegistry);
-
-        // Gauge para jugadores con perfiles completos
-        Gauge.builder("atleta.players.with_positions", this, DatabaseMetricsConfig::getPlayersWithPositionsCount)
-            .description("Número de jugadores con al menos una posición asignada")
-            .register(meterRegistry);
+        registerCountMetric("atleta.teams.total", "Número total de equipos registrados",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(*) FROM teams", Integer.class));
+        registerCountMetric("atleta.players.with_positions", "Número de jugadores con al menos una posición asignada",
+                () -> jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT player_id) FROM player_positions", Integer.class));
     }
 
-    /**
-     * Obtiene el número de atletas activos (trust_score > 0).
-     */
-    private Double getActiveAthletesCount() {
-        try {
-            Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM player_profiles WHERE trust_score > 0", 
-                Integer.class);
-            return count != null ? count.doubleValue() : 0.0;
-        } catch (Exception e) {
-            return 0.0;
-        }
+    private void registerCountMetric(String name, String description, Supplier<Integer> query) {
+        Gauge.builder(name, this, config -> config.count(query))
+                .description(description)
+                .register(meterRegistry);
     }
 
-    /**
-     * Obtiene el número de partidos por estado.
-     */
-    private Double getMatchesByStatus(String status) {
+    /** The existing metric contract returns zero for absent or unavailable counts. */
+    private Double count(Supplier<Integer> query) {
         try {
-            Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM matches WHERE estado = ?", 
-                Integer.class, status);
-            return count != null ? count.doubleValue() : 0.0;
-        } catch (Exception e) {
-            return 0.0;
-        }
-    }
-
-    /**
-     * Obtiene el número total de equipos.
-     */
-    private Double getTotalTeamsCount() {
-        try {
-            Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM teams", 
-                Integer.class);
-            return count != null ? count.doubleValue() : 0.0;
-        } catch (Exception e) {
-            return 0.0;
-        }
-    }
-
-    /**
-     * Obtiene el número de jugadores con al menos una posición asignada.
-     * Nota: Esta métrica se implementará cuando se agregue la tabla player_positions.
-     */
-    private Double getPlayersWithPositionsCount() {
-        try {
-            // Por ahora retornamos el número de perfiles de jugador
-            // TODO: Implementar cuando se agregue la tabla player_positions
-            Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(DISTINCT player_id) FROM player_positions",
-                Integer.class);
+            Integer count = query.get();
             return count != null ? count.doubleValue() : 0.0;
         } catch (Exception e) {
             return 0.0;

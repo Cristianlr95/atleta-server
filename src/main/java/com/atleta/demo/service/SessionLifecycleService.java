@@ -101,8 +101,10 @@ public class SessionLifecycleService {
 
     @Transactional
     public void requestPasswordReset(String email) {
-        athleteRepository.findByEmailIgnoreCase(email.trim().toLowerCase(Locale.ROOT)).ifPresent(athlete -> {
-            if (athlete.getPasswordHash() == null) {
+        // Serialize reset requests and confirmations on the same athlete row,
+        // before acquiring or updating any reset-token rows.
+        athleteRepository.findByEmailIgnoreCaseForUpdate(email.trim().toLowerCase(Locale.ROOT)).ifPresent(athlete -> {
+            if (athlete.getDeletedAt() != null || athlete.getPasswordHash() == null) {
                 return;
             }
             Instant now = Instant.now();
@@ -116,15 +118,21 @@ public class SessionLifecycleService {
 
     @Transactional
     public void confirmPasswordReset(String rawToken, String newPassword) {
-        Instant now = Instant.now();
-        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(hash(rawToken))
+        String tokenHash = hash(rawToken);
+        UUID athleteUuid = passwordResetTokenRepository.findAthleteUuidByTokenHash(tokenHash)
                 .orElseThrow(() -> new IllegalArgumentException("Token de recuperacion invalido"));
+        Athlete athlete = lockActiveAthlete(athleteUuid);
+        PasswordResetToken resetToken = passwordResetTokenRepository.findByTokenHash(tokenHash)
+                .orElseThrow(() -> new IllegalArgumentException("Token de recuperacion invalido"));
+        // Re-read under lock: a reset issuance may have superseded this token while we waited.
+        Instant now = Instant.now();
         if (resetToken.getUsedAt() != null || !resetToken.getExpiresAt().isAfter(now)) {
             throw new IllegalArgumentException("Token de recuperacion expirado o utilizado");
         }
-        Athlete athlete = lockActiveAthlete(resetToken.getAthlete().getAtletaUuid());
         athlete.setPasswordHash(passwordEncoder.encode(newPassword));
         resetToken.markUsed(now);
+        // Retire any other outstanding links, including previously issued concurrent links.
+        passwordResetTokenRepository.invalidateAllByAthleteUuid(athleteUuid, now);
         refreshSessionRepository.revokeAllByAthleteUuid(athlete.getAtletaUuid(), now);
         athleteRepository.save(athlete);
     }

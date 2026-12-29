@@ -252,6 +252,84 @@ class MatchMvpServiceTest {
     }
 
     @Test
+    void tieBreakRetainsGoalsThenLexicalUuidAndZeroForMissingStats() {
+        match.setFinalizedAt(LocalDateTime.now().minusHours(4));
+        // UUID lexical order differs from signed UUID.compareTo; preserve the published tie rule.
+        candidateA.setAtletaUuid(UUID.fromString("00000000-0000-0000-0000-000000000001"));
+        candidateB.setAtletaUuid(UUID.fromString("80000000-0000-0000-0000-000000000002"));
+        voter.setAtletaUuid(UUID.fromString("00000000-0000-0000-0000-000000000003"));
+        PlayerHistory statsA = new PlayerHistory(match, candidateA, team, position, 2, 0, null, 30);
+        PlayerHistory statsB = new PlayerHistory(match, candidateB, team, position, 2, 0, null, 30);
+
+        when(matchRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(match));
+        when(matchRepository.save(any(Match.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(matchPlayerRepository.findConfirmedPlayersByMatch(match)).thenReturn(
+                List.of(confirmed(candidateA), confirmed(candidateB), confirmed(voter)));
+        when(matchMvpVoteRepository.findByMatch(match)).thenReturn(List.of(
+                new MatchMvpVote(match, candidateA, candidateB),
+                new MatchMvpVote(match, candidateB, voter),
+                new MatchMvpVote(match, voter, candidateA)));
+        when(playerProfileRepository.findById(candidateA.getAtletaUuid())).thenReturn(Optional.of(candidateA));
+        when(playerProfileRepository.findById(candidateB.getAtletaUuid())).thenReturn(Optional.of(candidateB));
+        when(playerProfileRepository.findById(voter.getAtletaUuid())).thenReturn(Optional.of(voter));
+        when(playerHistoryRepository.findByMatchAndPlayer(match, candidateA)).thenReturn(Optional.of(statsA));
+        when(playerHistoryRepository.findByMatchAndPlayer(match, candidateB)).thenReturn(Optional.of(statsB));
+        // Legacy row with null stats and a missing row are both zero for tie-breaking.
+        when(playerHistoryRepository.findByMatchAndPlayer(match, voter)).thenReturn(Optional.of(new PlayerHistory()));
+
+        MatchMvpResponse response = serviceWithoutBonus.getMvpState(100L, voter.getAtletaUuid());
+        assertFalse(response.isOpen());
+        assertEquals(candidateA.getAtletaUuid(), response.getWinnerUserId());
+        long reads = org.mockito.Mockito.mockingDetails(playerHistoryRepository).getInvocations().stream()
+                .filter(i -> i.getMethod().getName().equals("findByMatchAndPlayer")).count();
+        assertEquals(3, reads, "At most one history read per tied candidate");
+        verify(playerHistoryRepository).findByMatchAndPlayer(match, candidateA);
+        verify(playerHistoryRepository).findByMatchAndPlayer(match, candidateB);
+        verify(playerHistoryRepository).findByMatchAndPlayer(match, voter);
+    }
+
+    @Test
+    void tieBreakPrefersMoreGoalsWhenXpIsEqualAndMissingPlayerDoesNotWin() {
+        match.setFinalizedAt(LocalDateTime.now().minusHours(4));
+        PlayerHistory statsA = new PlayerHistory(match, candidateA, team, position, 1, 0, null, 30);
+        PlayerHistory statsB = new PlayerHistory(match, candidateB, team, position, 3, 0, null, 30);
+
+        when(matchRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(match));
+        when(matchRepository.save(any(Match.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(matchPlayerRepository.findConfirmedPlayersByMatch(match)).thenReturn(
+                List.of(confirmed(candidateA), confirmed(candidateB), confirmed(voter)));
+        when(matchMvpVoteRepository.findByMatch(match)).thenReturn(List.of(
+                new MatchMvpVote(match, candidateA, candidateB),
+                new MatchMvpVote(match, candidateB, voter),
+                new MatchMvpVote(match, voter, candidateA)));
+        when(playerProfileRepository.findById(candidateA.getAtletaUuid())).thenReturn(Optional.of(candidateA));
+        when(playerProfileRepository.findById(candidateB.getAtletaUuid())).thenReturn(Optional.of(candidateB));
+        when(playerProfileRepository.findById(voter.getAtletaUuid())).thenReturn(Optional.empty());
+        when(playerHistoryRepository.findByMatchAndPlayer(match, candidateA)).thenReturn(Optional.of(statsA));
+        when(playerHistoryRepository.findByMatchAndPlayer(match, candidateB)).thenReturn(Optional.of(statsB));
+
+        MatchMvpResponse response = serviceWithoutBonus.getMvpState(100L, voter.getAtletaUuid());
+        assertEquals(candidateB.getAtletaUuid(), response.getWinnerUserId());
+        verify(playerHistoryRepository, never()).findByMatchAndPlayer(match, voter);
+    }
+
+    @Test
+    void unknownVoterAndLegacyTallyAliasArePreserved() {
+        match.setFinalizedAt(LocalDateTime.now().minusHours(4));
+        when(matchRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(match));
+        when(matchRepository.save(any(Match.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(matchPlayerRepository.findConfirmedPlayersByMatch(match)).thenReturn(List.of(confirmed(candidateA)));
+        when(matchMvpVoteRepository.findByMatch(match)).thenReturn(List.of(
+                new MatchMvpVote(match, candidateA, candidateB)));
+        when(playerProfileRepository.findById(candidateB.getAtletaUuid())).thenReturn(Optional.of(candidateB));
+        MatchMvpResponse response = serviceWithoutBonus.getMvpState(100L, null);
+        assertEquals(candidateB.getAtletaUuid(), response.getWinnerUserId());
+        assertEquals(candidateB.getAtletaUuid().toString(), response.getTally().getFirst().getAlias());
+        assertEquals(null, response.getMyVote());
+        verify(playerHistoryRepository, never()).findByMatchAndPlayer(any(), any());
+    }
+
+    @Test
     void getMvpState_shouldApplyBonusXpWhenFeatureEnabled() {
         match.setFinalizedAt(LocalDateTime.now().minusHours(4));
 
