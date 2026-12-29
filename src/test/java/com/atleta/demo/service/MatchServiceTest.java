@@ -16,6 +16,7 @@ import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -27,6 +28,7 @@ import org.springframework.security.access.AccessDeniedException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -39,6 +41,7 @@ import static org.mockito.Mockito.*;
  * Valida la lógica de negocio para gestión de partidos, participación y eventos.
  */
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class MatchServiceTest {
 
     @Mock
@@ -561,6 +564,134 @@ class MatchServiceTest {
 
         assertTrue(exception.getMessage().contains("ya fue finalizado"));
         verify(matchPlayerRepository, never()).findByMatch(sampleMatch);
+    }
+
+    @Test
+    void closePreviewPreservesRequestedGoalsPersistedFallbackAndMissingRatings() {
+        PlayerProfile visitor = new PlayerProfile();
+        visitor.setAtletaUuid(UUID.randomUUID());
+        visitor.setAlias("Visita");
+        MatchPlayer home = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, samplePosition, PlayerRole.JUGADOR);
+        home.setConfirmado(true); // Legacy null side falls back to LOCAL.
+        MatchPlayer away = new MatchPlayer(sampleMatch, sampleTeam, visitor, samplePosition, PlayerRole.JUGADOR);
+        away.setConfirmado(true);
+        away.setTeamSide(MatchTeamSide.VISITA);
+        MatchEvent goal = new MatchEvent(sampleMatch, EventType.GOL, visitor, sampleTeam, visitor);
+        goal.setConfirmedByHome(true);
+        goal.setConfirmedByAway(true);
+        MatchEvent pending = new MatchEvent(sampleMatch, EventType.GOL, visitor, sampleTeam, visitor);
+        pending.setConfirmedByHome(true);
+        pending.setConfirmedByAway(false);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of(home, away));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(List.of(goal, pending));
+        when(ratingService.calculateHybridOVRBatch(List.of(samplePlayer.getAtletaUuid(), visitor.getAtletaUuid())))
+                .thenReturn(Map.of(samplePlayer.getAtletaUuid(), new BigDecimal("72.5")));
+        MatchClosePreviewRequest request = new MatchClosePreviewRequest();
+        request.setGoalsByPlayer(Map.of(samplePlayer.getAtletaUuid(), 2));
+        var preview = matchService.getClosePreview(1L, request, samplePlayer.getAtletaUuid());
+        assertEquals(2, preview.getFinalScoreLocal());
+        assertEquals(1, preview.getFinalScoreAway());
+        assertEquals(List.of(samplePlayer.getAtletaUuid(),visitor.getAtletaUuid()),preview.getPlayers().stream().map(p->p.getPlayerUuid()).toList());
+        assertEquals(MatchTeamSide.LOCAL, preview.getPlayers().get(0).getTeamSide());
+        assertEquals(new BigDecimal("72.5"), preview.getPlayers().get(0).getCurrentHybridOvr());
+        assertNull(preview.getPlayers().get(1).getCurrentHybridOvr());
+        assertEquals(18,preview.getPlayers().get(0).getEstimatedXp());
+        assertEquals(11,preview.getPlayers().get(1).getEstimatedXp());
+        verify(matchEventRepository).findByMatchOrderByCreatedAt(sampleMatch);
+        verify(ratingService).calculateHybridOVRBatch(List.of(samplePlayer.getAtletaUuid(),visitor.getAtletaUuid()));
+        verify(matchRepository, never()).save(any());
+        verify(matchPlayerRepository, never()).save(any());
+    }
+
+    @Test
+    void closePreviewRejectsNegativeAndMismatchedScoresBeforeRatings() {
+        MatchPlayer home = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, samplePosition, PlayerRole.JUGADOR);
+        home.setConfirmado(true);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of(home));
+        MatchClosePreviewRequest request = new MatchClosePreviewRequest();
+        request.setGoalsByPlayer(Map.of(samplePlayer.getAtletaUuid(), -1));
+        assertEquals("Los goles por jugador no pueden ser negativos", assertThrows(IllegalArgumentException.class, ()-> matchService.getClosePreview(1L, request)).getMessage());
+        request.setGoalsByPlayer(Map.of(samplePlayer.getAtletaUuid(), 1));
+        request.setFinalScoreLocal(-1);
+        assertEquals("El marcador final no puede contener valores negativos", assertThrows(IllegalArgumentException.class, ()-> matchService.getClosePreview(1L, request)).getMessage());
+        when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(List.of());
+        request.setFinalScoreLocal(3);
+        assertEquals("Los goles individuales deben coincidir con el marcador final", assertThrows(IllegalArgumentException.class, ()-> matchService.getClosePreview(1L, request)).getMessage());
+        verify(ratingService, never()).calculateHybridOVRBatch(any());
+    }
+
+    @Test
+    void closePreviewRejectsUnconfirmedClubParticipationBeforeAnyScoreLookup() {
+        sampleMatch.setClubChallengeStatus(com.atleta.demo.enums.ClubChallengeStatus.ACCEPTED);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of());
+        assertEquals("Ambos capitanes deben confirmar quienes jugaron", assertThrows(IllegalStateException.class, ()-> matchService.getClosePreview(1L, new MatchClosePreviewRequest())).getMessage());
+        verify(matchEventRepository, never()).findByMatchOrderByCreatedAt(any());
+        verify(ratingService, never()).calculateHybridOVRBatch(any());
+    }
+
+    @Test
+    void closePreviewRejectsNonParticipantGoalsForClubAndKeepsZeroScore() {
+        sampleMatch.setClubChallengeStatus(com.atleta.demo.enums.ClubChallengeStatus.ACCEPTED);
+        sampleMatch.setHomeParticipationConfirmed(true); sampleMatch.setAwayParticipationConfirmed(true);
+        List<MatchPlayer> roster = new java.util.ArrayList<>();
+        for (int i=0; i<11; i++) {
+            PlayerProfile player = new PlayerProfile(); player.setAtletaUuid(UUID.randomUUID()); player.setAlias("QA"+i);
+            MatchPlayer member = new MatchPlayer(sampleMatch, sampleTeam, player, samplePosition, PlayerRole.JUGADOR);
+            member.setConfirmado(true); member.setPlayed(i<10); member.setTeamSide(i<5?MatchTeamSide.LOCAL:MatchTeamSide.VISITA); roster.add(member);
+        }
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(roster);
+        MatchClosePreviewRequest request = new MatchClosePreviewRequest();
+        request.setGoalsByPlayer(Map.of(roster.get(10).getPlayer().getAtletaUuid(),0));
+        assertEquals("Solo los participantes efectivos pueden recibir goles", assertThrows(IllegalArgumentException.class, ()-> matchService.getClosePreview(1L, request)).getMessage());
+        request.setGoalsByPlayer(Map.of()); request.setFinalScoreLocal(0); request.setFinalScoreAway(0);
+        when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(List.of());
+        when(ratingService.calculateHybridOVRBatch(any())).thenReturn(Map.of());
+        var preview=matchService.getClosePreview(1L, request);
+        assertEquals(10,preview.getPlayers().size()); assertEquals(0,preview.getFinalScoreLocal()); assertEquals(0,preview.getFinalScoreAway());
+        assertTrue(preview.getPlayers().stream().allMatch(p->p.getEstimatedXp()==5 && p.getCurrentHybridOvr()==null));
+        verify(matchRepository, never()).save(any());
+    }
+
+    @Test
+    void closePreviewRejectsUnauthorizedActorBeforeReadingRoster() {
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findCaptainsByMatch(sampleMatch)).thenReturn(List.of());
+        assertThrows(IllegalArgumentException.class, ()->matchService.getClosePreview(1L,null,UUID.randomUUID()));
+        verify(matchPlayerRepository, never()).findByMatch(any());
+    }
+
+    @Test
+    void closePreviewAllowsNullRequestAndUnknownPositionWithoutInventingScores() {
+        MatchPlayer home = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, null, PlayerRole.JUGADOR);
+        home.setConfirmado(true);
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of(home));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(sampleMatch)).thenReturn(List.of());
+        when(ratingService.calculateHybridOVRBatch(any())).thenReturn(Map.of());
+        var preview=matchService.getClosePreview(1L, null);
+        assertEquals(0,preview.getFinalScoreLocal());assertEquals(0,preview.getFinalScoreAway());
+        assertEquals("Sin posicion",preview.getPlayers().get(0).getPosition());
+        assertEquals(5,preview.getPlayers().get(0).getEstimatedXp());
+    }
+
+    @Test
+    void closePreviewRejectsEmptyLegacyRosterAndNullGoalValues() {
+        when(matchRepository.findById(1L)).thenReturn(Optional.of(sampleMatch));
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of());
+        assertEquals("No hay jugadores confirmados en el partido",assertThrows(IllegalArgumentException.class,()->matchService.getClosePreview(1L,null)).getMessage());
+        MatchPlayer home = new MatchPlayer(sampleMatch, sampleTeam, samplePlayer, samplePosition, PlayerRole.JUGADOR);
+        home.setConfirmado(true);
+        when(matchPlayerRepository.findByMatch(sampleMatch)).thenReturn(List.of(home));
+        MatchClosePreviewRequest request=new MatchClosePreviewRequest();
+        Map<UUID,Integer> invalid=new java.util.HashMap<>();invalid.put(samplePlayer.getAtletaUuid(),null);request.setGoalsByPlayer(invalid);
+        assertEquals("Los goles por jugador no pueden ser negativos",assertThrows(IllegalArgumentException.class,()->matchService.getClosePreview(1L,request)).getMessage());
+        request.setGoalsByPlayer(null);request.setFinalScoreAway(-1);
+        assertEquals("El marcador final no puede contener valores negativos",assertThrows(IllegalArgumentException.class,()->matchService.getClosePreview(1L,request)).getMessage());
+        verify(matchEventRepository,never()).findByMatchOrderByCreatedAt(any());
     }
 
     @Test

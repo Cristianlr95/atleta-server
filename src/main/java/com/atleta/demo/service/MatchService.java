@@ -422,6 +422,29 @@ public class MatchService {
         }
         validateClosePreviewState(match);
 
+        List<MatchPlayer> players = closePreviewParticipants(match);
+        Map<UUID, Integer> requestedGoals = validateClosePreviewRequest(match, request, players);
+        Map<UUID, Integer> persistedGoals = buildPersistedGoalsMap(match);
+        ClosePreviewScore score = resolveClosePreviewScore(request, players, requestedGoals, persistedGoals);
+
+        MatchClosePreviewResponse response = new MatchClosePreviewResponse();
+        response.setMatchId(matchId);
+        response.setFinalScoreLocal(score.local());
+        response.setFinalScoreAway(score.away());
+
+        // Consultar en lote; un jugador sin calificaciones no bloquea el cierre.
+        Map<UUID, BigDecimal> currentOvrByPlayer = ratingService.calculateHybridOVRBatch(
+                players.stream().map(player -> player.getPlayer().getAtletaUuid()).toList()
+        );
+        List<MatchClosePreviewPlayerResponse> playerRows = new ArrayList<>();
+        for (MatchPlayer player : players) {
+            playerRows.add(closePreviewRow(player, response, requestedGoals, persistedGoals, currentOvrByPlayer));
+        }
+        response.setPlayers(playerRows);
+        return response;
+    }
+
+    private List<MatchPlayer> closePreviewParticipants(Match match) {
         List<MatchPlayer> allParticipants = matchPlayerRepository.findByMatch(match);
         if (ClubMatchPolicy.applies(match) && !ClubMatchPolicy.canClose(match, allParticipants,
                 matchRosterPolicy.playersPerTeamByModality(match.getModalidad()))) {
@@ -431,14 +454,16 @@ public class MatchService {
                 .filter(item -> Boolean.TRUE.equals(item.getConfirmado()))
                 .filter(item -> !ClubMatchPolicy.applies(match) || Boolean.TRUE.equals(item.getPlayed()))
                 .collect(Collectors.toList());
-
         if (players.isEmpty()) {
             throw new IllegalArgumentException("No hay jugadores confirmados en el partido");
         }
+        return players;
+    }
 
+    private Map<UUID, Integer> validateClosePreviewRequest(Match match, MatchClosePreviewRequest request,
+                                                           List<MatchPlayer> players) {
         Map<UUID, Integer> requestedGoals = request != null && request.getGoalsByPlayer() != null
-                ? request.getGoalsByPlayer()
-                : Map.of();
+                ? request.getGoalsByPlayer() : Map.of();
         if (ClubMatchPolicy.applies(match) && !players.stream().map(p -> p.getPlayer().getAtletaUuid())
                 .collect(Collectors.toSet()).containsAll(requestedGoals.keySet())) {
             throw new IllegalArgumentException("Solo los participantes efectivos pueden recibir goles");
@@ -446,72 +471,68 @@ public class MatchService {
         if (requestedGoals.values().stream().anyMatch(value -> value == null || value < 0)) {
             throw new IllegalArgumentException("Los goles por jugador no pueden ser negativos");
         }
+        validateClosePreviewScore(request);
+        return requestedGoals;
+    }
+
+    private void validateClosePreviewScore(MatchClosePreviewRequest request) {
         if (request != null && ((request.getFinalScoreLocal() != null && request.getFinalScoreLocal() < 0)
                 || (request.getFinalScoreAway() != null && request.getFinalScoreAway() < 0))) {
             throw new IllegalArgumentException("El marcador final no puede contener valores negativos");
         }
-        Map<UUID, Integer> persistedGoals = buildPersistedGoalsMap(match);
+    }
 
+    private record ClosePreviewScore(int local, int away) { }
+
+    private ClosePreviewScore resolveClosePreviewScore(MatchClosePreviewRequest request, List<MatchPlayer> players,
+                                                        Map<UUID, Integer> requestedGoals, Map<UUID, Integer> persistedGoals) {
         int computedLocalGoals = 0;
         int computedAwayGoals = 0;
         for (MatchPlayer player : players) {
-            UUID playerUuid = player.getPlayer().getAtletaUuid();
-            int goals = requestedGoals.getOrDefault(playerUuid, persistedGoals.getOrDefault(playerUuid, 0));
+            int goals = closePreviewGoals(player, requestedGoals, persistedGoals);
             if (player.getTeamSide() == MatchTeamSide.VISITA) {
                 computedAwayGoals += goals;
             } else {
                 computedLocalGoals += goals;
             }
         }
-
         int finalScoreLocal = request != null && request.getFinalScoreLocal() != null
-                ? request.getFinalScoreLocal()
-                : computedLocalGoals;
+                ? request.getFinalScoreLocal() : computedLocalGoals;
         int finalScoreAway = request != null && request.getFinalScoreAway() != null
-                ? request.getFinalScoreAway()
-                : computedAwayGoals;
+                ? request.getFinalScoreAway() : computedAwayGoals;
+        validateClosePreviewConsistency(requestedGoals, finalScoreLocal, finalScoreAway, computedLocalGoals, computedAwayGoals);
+        return new ClosePreviewScore(finalScoreLocal, finalScoreAway);
+    }
 
+    private void validateClosePreviewConsistency(Map<UUID, Integer> requestedGoals, int finalScoreLocal, int finalScoreAway,
+                                                 int computedLocalGoals, int computedAwayGoals) {
         if (!requestedGoals.isEmpty()
                 && (finalScoreLocal != computedLocalGoals || finalScoreAway != computedAwayGoals)) {
             throw new IllegalArgumentException("Los goles individuales deben coincidir con el marcador final");
         }
+    }
 
-        MatchClosePreviewResponse response = new MatchClosePreviewResponse();
-        response.setMatchId(matchId);
-        response.setFinalScoreLocal(finalScoreLocal);
-        response.setFinalScoreAway(finalScoreAway);
+    private int closePreviewGoals(MatchPlayer player, Map<UUID, Integer> requestedGoals, Map<UUID, Integer> persistedGoals) {
+        UUID playerUuid = player.getPlayer().getAtletaUuid();
+        return requestedGoals.getOrDefault(playerUuid, persistedGoals.getOrDefault(playerUuid, 0));
+    }
 
-        // Un jugador sin calificaciones inicializadas no debe impedir que el
-        // responsable pueda revisar y cerrar el partido. La consulta en lote
-        // omite esos perfiles de forma explícita, sin marcar la transacción
-        // actual como rollback-only.
-        Map<UUID, BigDecimal> currentOvrByPlayer = ratingService.calculateHybridOVRBatch(
-                players.stream()
-                        .map(player -> player.getPlayer().getAtletaUuid())
-                        .toList()
-        );
-
-        List<MatchClosePreviewPlayerResponse> playerRows = new ArrayList<>();
-        for (MatchPlayer player : players) {
-            UUID playerUuid = player.getPlayer().getAtletaUuid();
-            int goals = requestedGoals.getOrDefault(playerUuid, persistedGoals.getOrDefault(playerUuid, 0));
-            MatchTeamSide side = player.getTeamSide() != null ? player.getTeamSide() : MatchTeamSide.LOCAL;
-            int xp = MatchXpCalculator.calculate(player, goals, response.getFinalScoreLocal(), response.getFinalScoreAway(), side);
-            BigDecimal currentOvr = currentOvrByPlayer.get(playerUuid);
-
-            MatchClosePreviewPlayerResponse row = new MatchClosePreviewPlayerResponse();
-            row.setPlayerUuid(playerUuid);
-            row.setAlias(player.getPlayer() != null ? player.getPlayer().getAlias() : "Jugador");
-            row.setPosition(player.getPosition() != null ? player.getPosition().getNombre() : "Sin posicion");
-            row.setTeamSide(side);
-            row.setGoals(goals);
-            row.setEstimatedXp(xp);
-            row.setCurrentHybridOvr(currentOvr);
-            playerRows.add(row);
-        }
-
-        response.setPlayers(playerRows);
-        return response;
+    private MatchClosePreviewPlayerResponse closePreviewRow(MatchPlayer player, MatchClosePreviewResponse response,
+            Map<UUID, Integer> requestedGoals, Map<UUID, Integer> persistedGoals, Map<UUID, BigDecimal> currentOvrByPlayer) {
+        UUID playerUuid = player.getPlayer().getAtletaUuid();
+        int goals = requestedGoals.getOrDefault(playerUuid, persistedGoals.getOrDefault(playerUuid, 0));
+        MatchTeamSide side = player.getTeamSide() != null ? player.getTeamSide() : MatchTeamSide.LOCAL;
+        int xp = MatchXpCalculator.calculate(player, goals, response.getFinalScoreLocal(), response.getFinalScoreAway(), side);
+        BigDecimal currentOvr = currentOvrByPlayer.get(playerUuid);
+        MatchClosePreviewPlayerResponse row = new MatchClosePreviewPlayerResponse();
+        row.setPlayerUuid(playerUuid);
+        row.setAlias(player.getPlayer() != null ? player.getPlayer().getAlias() : "Jugador");
+        row.setPosition(player.getPosition() != null ? player.getPosition().getNombre() : "Sin posicion");
+        row.setTeamSide(side);
+        row.setGoals(goals);
+        row.setEstimatedXp(xp);
+        row.setCurrentHybridOvr(currentOvr);
+        return row;
     }
 
     /**
