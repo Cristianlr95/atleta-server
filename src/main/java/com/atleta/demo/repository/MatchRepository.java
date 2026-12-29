@@ -53,6 +53,8 @@ public interface MatchRepository extends JpaRepository<Match, Long> {
      */
     List<Match> findByCreador(PlayerProfile creador);
 
+    long countByCreadorAndEstadoNot(PlayerProfile creador, MatchStatus excludedStatus);
+
     /**
      * Busca partidos programados después de una fecha específica
      * @param fecha Fecha de referencia

@@ -1,15 +1,11 @@
 package com.atleta.demo.service;
 
 import com.atleta.demo.dto.response.PlayerAchievementResponse;
-import com.atleta.demo.entity.MatchEvent;
-import com.atleta.demo.entity.MatchPlayer;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.enums.AchievementTier;
 import com.atleta.demo.enums.MatchStatus;
-import com.atleta.demo.enums.MatchTeamSide;
-import com.atleta.demo.repository.MatchEventRepository;
-import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchRepository;
+import com.atleta.demo.repository.PlayerHistoryRepository;
 import com.atleta.demo.repository.PlayerProfileRepository;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
@@ -28,17 +24,14 @@ public class PlayerAchievementService {
     private static final int[] WINS = {5, 15, 40};
 
     private final PlayerProfileRepository playerProfileRepository;
-    private final MatchEventRepository matchEventRepository;
-    private final MatchPlayerRepository matchPlayerRepository;
+    private final PlayerHistoryRepository playerHistoryRepository;
     private final MatchRepository matchRepository;
 
     public PlayerAchievementService(PlayerProfileRepository playerProfileRepository,
-                                    MatchEventRepository matchEventRepository,
-                                    MatchPlayerRepository matchPlayerRepository,
+                                    PlayerHistoryRepository playerHistoryRepository,
                                     MatchRepository matchRepository) {
         this.playerProfileRepository = playerProfileRepository;
-        this.matchEventRepository = matchEventRepository;
-        this.matchPlayerRepository = matchPlayerRepository;
+        this.playerHistoryRepository = playerHistoryRepository;
         this.matchRepository = matchRepository;
     }
 
@@ -47,38 +40,18 @@ public class PlayerAchievementService {
         PlayerProfile player = playerProfileRepository.findById(playerUuid)
                 .orElseThrow(() -> new EntityNotFoundException("Perfil de jugador no encontrado"));
 
-        long goals = confirmedFinalized(matchEventRepository.findGoalsByPlayer(player));
-        long assists = confirmedFinalized(matchEventRepository.findAssistsByPlayer(player));
-        List<MatchPlayer> finalizedAppearances = matchPlayerRepository.findByPlayer(player).stream()
-                .filter(appearance -> Boolean.TRUE.equals(appearance.getConfirmado()))
-                .filter(appearance -> appearance.getMatch().getEstado() == MatchStatus.FINALIZADO)
-                .toList();
-        long wins = finalizedAppearances.stream().filter(this::isWin).count();
-        long created = matchRepository.findByCreador(player).stream()
-                .filter(match -> match.getEstado() != MatchStatus.INVALIDO)
-                .count();
+        // Finalization records confirmed goal assists and actual eligible appearances in history.
+        // Reading raw events or an accepted invitation can disagree with the career statistics.
+        var career = playerHistoryRepository.summarizeFinalizedCareer(playerUuid);
+        long created = matchRepository.countByCreadorAndEstadoNot(player, MatchStatus.INVALIDO);
 
         return List.of(
-                achievement("TOP_SCORER", "Goleador", "Marca goles en partidos finalizados.", "goles", goals, GOALS),
-                achievement("TOP_ASSIST", "Asistente máximo", "Genera goles para tu equipo.", "asistencias", assists, ASSISTS),
-                achievement("MATCH_VETERAN", "Partidos jugados", "Compite y confirma presencia en partidos finalizados.", "partidos", finalizedAppearances.size(), MATCHES),
-                achievement("MATCH_CREATOR", "Creador de partidos", "Organiza encuentros válidos para la comunidad.", "partidos creados", created, CREATED_MATCHES),
-                achievement("MATCH_WINNER", "Partidos ganados", "Acumula victorias en partidos finalizados.", "victorias", wins, WINS)
+                achievement("TOP_SCORER", "Goleador", "Marca goles en partidos finalizados.", "goles", career.getGoals(), GOALS),
+                achievement("TOP_ASSIST", "Asistente máximo", "Registra asistencias en partidos finalizados.", "asistencias", career.getAssists(), ASSISTS),
+                achievement("MATCH_VETERAN", "Partidos jugados", "Registra participaciones en partidos finalizados.", "partidos", career.getMatches(), MATCHES),
+                achievement("MATCH_CREATOR", "Creador de partidos", "Organiza encuentros que no hayan sido invalidados.", "partidos creados", created, CREATED_MATCHES),
+                achievement("MATCH_WINNER", "Partidos ganados", "Acumula victorias en partidos finalizados.", "victorias", career.getWins(), WINS)
         );
-    }
-
-    private long confirmedFinalized(List<MatchEvent> events) {
-        return events.stream()
-                .filter(event -> event.getMatch().getEstado() == MatchStatus.FINALIZADO)
-                .filter(event -> Boolean.TRUE.equals(event.getConfirmedByHome()) && Boolean.TRUE.equals(event.getConfirmedByAway()))
-                .count();
-    }
-
-    private boolean isWin(MatchPlayer appearance) {
-        int local = appearance.getMatch().getFinalScoreLocal();
-        int away = appearance.getMatch().getFinalScoreAway();
-        return (appearance.getTeamSide() == MatchTeamSide.LOCAL && local > away)
-                || (appearance.getTeamSide() == MatchTeamSide.VISITA && away > local);
     }
 
     private PlayerAchievementResponse achievement(String code, String title, String description, String metric,

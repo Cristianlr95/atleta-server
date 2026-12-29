@@ -9,6 +9,11 @@ import com.atleta.demo.enums.PriorityLevel;
 import com.atleta.demo.service.RatingService;
 import java.math.BigDecimal;
 import com.atleta.demo.service.RankingStatsService;
+import com.atleta.demo.service.PlayerAchievementService;
+import com.atleta.demo.dto.response.PlayerAchievementResponse;
+import com.atleta.demo.enums.EventType;
+import com.atleta.demo.enums.PlayerRole;
+import com.atleta.demo.enums.MatchTeamSide;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +42,15 @@ class PlayerHistoryRepositoryTest {
 
     @Autowired
     private RankingStatsService rankingStatsService;
+
+    @Autowired
+    private PlayerAchievementService playerAchievementService;
+
+    @Autowired
+    private MatchEventRepository matchEventRepository;
+
+    @Autowired
+    private MatchPlayerRepository matchPlayerRepository;
 
     @Autowired
     private RatingService ratingService;
@@ -120,6 +134,84 @@ class PlayerHistoryRepositoryTest {
         testHistory3 = playerHistoryRepository.save(testHistory3);
     }
 
+    @Test
+    void achievementsAreBasedOnImmutableFinalizedCareerHistoryNotRawEventsOrRoster() {
+        // Existing fixtures: 2 matches, 2 goals, 3 assists, 1 win, 1 draw.
+        Match playedAway = matchRepository.save(finalizedMatch(testPlayer2, 3));
+        playerHistoryRepository.save(new PlayerHistory(playedAway, testPlayer1, testTeam2,
+                testPosition, 5, 1, MatchResult.VICTORIA, 0));
+        Match playedLost = matchRepository.save(finalizedMatch(testPlayer2, 4));
+        playerHistoryRepository.save(new PlayerHistory(playedLost, testPlayer1, testTeam2,
+                testPosition, 0, 0, MatchResult.DERROTA, 0));
+        Match playedWon = matchRepository.save(finalizedMatch(testPlayer1, 5));
+        playerHistoryRepository.save(new PlayerHistory(playedWon, testPlayer1, testTeam1,
+                testPosition, 0, 0, MatchResult.VICTORIA, 0));
+
+        // Assists are linked to goal events, not emitted as standalone ASISTENCIA events.
+        MatchEvent assistedGoal = new MatchEvent(playedAway, EventType.GOL, testPlayer2,
+                testTeam2, testPlayer1, testPlayer2);
+        assistedGoal.setConfirmedByHome(true);
+        assistedGoal.setConfirmedByAway(true);
+        matchEventRepository.save(assistedGoal);
+        assertThat(matchEventRepository.findAssistsByPlayer(testPlayer1)).isEmpty();
+
+        // A confirmed roster entry alone is not proof of finalized participation.
+        Match rosterOnly = matchRepository.save(finalizedMatch(testPlayer2, 6));
+        MatchPlayer reserve = new MatchPlayer(rosterOnly, testTeam1, testPlayer1,
+                testPosition, PlayerRole.JUGADOR);
+        reserve.setConfirmado(true);
+        reserve.setTeamSide(MatchTeamSide.LOCAL);
+        matchPlayerRepository.save(reserve);
+
+        // Even historical rows linked to unfinished or invalid matches must not inflate medals.
+        Match pending = matchRepository.save(new Match(MatchMode.CINCO_VS_CINCO,
+                LocalDateTime.now().plusDays(1), testPlayer1));
+        playerHistoryRepository.save(new PlayerHistory(pending, testPlayer1, testTeam1,
+                testPosition, 99, 99, MatchResult.VICTORIA, 0));
+        Match invalid = finalizedMatch(testPlayer1, 7);
+        invalid.setEstado(MatchStatus.INVALIDO);
+        invalid = matchRepository.save(invalid);
+        playerHistoryRepository.save(new PlayerHistory(invalid, testPlayer1, testTeam1,
+                testPosition, 99, 99, MatchResult.VICTORIA, 0));
+
+        var achievements = playerAchievementService.getAchievements(testPlayer1.getAtletaUuid());
+        var career = rankingStatsService.calculate(List.of(testPlayer1.getAtletaUuid()), null, null)
+                .get(testPlayer1.getAtletaUuid());
+        assertThat(achievement(achievements, "TOP_ASSIST").getCurrentValue()).isEqualTo(4);
+        assertThat(achievement(achievements, "TOP_ASSIST").getNextThreshold()).isEqualTo(5);
+        assertThat(achievement(achievements, "TOP_ASSIST").getProgressPercent()).isEqualTo(80);
+        assertThat(achievement(achievements, "TOP_SCORER").getCurrentValue()).isEqualTo(7);
+        assertThat(achievement(achievements, "MATCH_VETERAN").getCurrentValue()).isEqualTo(5);
+        assertThat(achievement(achievements, "MATCH_WINNER").getCurrentValue()).isEqualTo(3);
+        assertThat(achievement(achievements, "MATCH_CREATOR").getCurrentValue()).isEqualTo(3);
+        assertThat(achievement(achievements, "TOP_ASSIST").getCurrentValue()).isEqualTo(career.assists());
+        assertThat(achievement(achievements, "TOP_SCORER").getCurrentValue()).isEqualTo(career.total());
+        assertThat(achievement(achievements, "MATCH_VETERAN").getCurrentValue()).isEqualTo(career.matches());
+        assertThat(achievement(achievements, "MATCH_WINNER").getCurrentValue()).isEqualTo(career.wins());
+    }
+
+    @Test
+    void achievementsWithoutEligibleHistoryRemainZero() {
+        Athlete newAthlete = athleteRepository.save(new Athlete("nohistory@example.com", "hash", "No History"));
+        PlayerProfile newPlayer = playerProfileRepository.save(new PlayerProfile(newAthlete, "NoHistory"));
+        assertThat(playerAchievementService.getAchievements(newPlayer.getAtletaUuid()))
+                .hasSize(5)
+                .allSatisfy(badge -> {
+                    assertThat(badge.getCurrentValue()).isZero();
+                    assertThat(badge.getProgressPercent()).isZero();
+                    assertThat(badge.isUnlocked()).isFalse();
+                });
+    }
+
+    private Match finalizedMatch(PlayerProfile creator, int daysAgo) {
+        Match match = new Match(MatchMode.CINCO_VS_CINCO, LocalDateTime.now().minusDays(daysAgo), creator);
+        match.setEstado(MatchStatus.FINALIZADO);
+        return match;
+    }
+
+    private PlayerAchievementResponse achievement(List<PlayerAchievementResponse> achievements, String code) {
+        return achievements.stream().filter(badge -> badge.getCode().equals(code)).findFirst().orElseThrow();
+    }
     @Test
     void globalLeaderboardUsesFinalizedHistoryAndExcludesDeletedAccountsBeforeLimit() {
         testMatch1.setRotativeGoalkeeper(true);
