@@ -1,7 +1,7 @@
 name: CR-CODE-01
 on:
   push:
-    branches: ['dot/cr-code-qa8-audit']
+    branches: ['dot/cr-code-*']
   pull_request:
     branches: [main, 'codex/beta-20261102']
   workflow_dispatch:

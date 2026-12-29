@@ -174,44 +174,22 @@ public class RatingCalculationEngine {
         
         switch (role) {
             case DEFENSA:
-                return calculateDefenseBonus(goalsConceded);
+                return calculateConcededBonus(goalsConceded, 2.0, 1.0, 0.5);
             case ARQUERO:
-                return calculateGoalkeeperBonus(goalsConceded);
+                return calculateConcededBonus(goalsConceded, 2.5, 1.2, 0.7);
             default:
                 return BigDecimal.ZERO;
         }
     }
 
-    /**
-     * Calcula el bono defensivo para jugadores con rol DEFENSA.
-     */
-    private BigDecimal calculateDefenseBonus(Integer goalsConceded) {
-        switch (goalsConceded) {
-            case 0:
-                return BigDecimal.valueOf(2.0);
-            case 1:
-                return BigDecimal.valueOf(1.0);
-            case 2:
-                return BigDecimal.valueOf(0.5);
-            default:
-                return BigDecimal.ZERO; // 3 o más goles = 0 bono
-        }
-    }
-
-    /**
-     * Calcula el bono defensivo para jugadores con rol ARQUERO.
-     */
-    private BigDecimal calculateGoalkeeperBonus(Integer goalsConceded) {
-        switch (goalsConceded) {
-            case 0:
-                return BigDecimal.valueOf(2.5);
-            case 1:
-                return BigDecimal.valueOf(1.2);
-            case 2:
-                return BigDecimal.valueOf(0.7);
-            default:
-                return BigDecimal.ZERO; // 3 o más goles = 0 bono
-        }
+    /** Conserva la tabla de bonos de cada rol en una única regla de goles recibidos. */
+    private BigDecimal calculateConcededBonus(int goalsConceded, double cleanSheet, double oneGoal, double twoGoals) {
+        return switch (goalsConceded) {
+            case 0 -> BigDecimal.valueOf(cleanSheet);
+            case 1 -> BigDecimal.valueOf(oneGoal);
+            case 2 -> BigDecimal.valueOf(twoGoals);
+            default -> BigDecimal.ZERO;
+        };
     }
 
     /**
@@ -245,90 +223,63 @@ public class RatingCalculationEngine {
         if (request == null) {
             throw new InvalidPlayerDataException("La solicitud de cálculo no puede ser nula");
         }
-        
-        if (request.getCurrentRating() == null) {
-            throw new InvalidPlayerDataException("La calificación actual es obligatoria", 
-                                               null, "currentRating", null);
+
+        validateRating(request.getCurrentRating(), "currentRating",
+                "La calificación actual es obligatoria", "La calificación actual no puede ser negativa");
+        requireValue(request.getRoleType(), "roleType", "El tipo de rol es obligatorio");
+        requireValue(request.getPriorityLevel(), "priorityLevel", "El nivel de prioridad es obligatorio");
+        requireValue(request.getMatchResult(), "matchResult", "El resultado del partido es obligatorio");
+        validatePerformance(request);
+
+        logger.debug("Validación de solicitud completada exitosamente para rol {} con prioridad {}",
+                request.getRoleType(), request.getPriorityLevel());
+    }
+
+    private void validatePerformance(RatingCalculationRequest request) {
+        requireNonNegative(request.getGoalsScored(), "goalsScored",
+                "Los goles anotados deben ser un número no negativo");
+        requireNonNegative(request.getAssistsMade(), "assistsMade",
+                "Las asistencias realizadas deben ser un número no negativo");
+        requireValue(request.getWasMvp(), "wasMvp", "El estatus MVP es obligatorio");
+        if (request.getRoleType() == RoleType.DEFENSA || request.getRoleType() == RoleType.ARQUERO) {
+            requireNonNegative(request.getGoalsConceded(), "goalsConceded",
+                    "Los goles recibidos son obligatorios y no pueden ser negativos para roles defensivos");
         }
-        
-        if (request.getCurrentRating().compareTo(BigDecimal.ZERO) < 0) {
-            throw new InvalidPlayerDataException("La calificación actual no puede ser negativa", 
-                                               null, "currentRating", request.getCurrentRating());
+    }
+
+    private void requireValue(Object value, String field, String message) {
+        if (value == null) {
+            throw new InvalidPlayerDataException(message, null, field, null);
         }
-        
-        if (request.getRoleType() == null) {
-            throw new InvalidPlayerDataException("El tipo de rol es obligatorio", 
-                                               null, "roleType", null);
+    }
+
+    private void requireNonNegative(Integer value, String field, String message) {
+        if (value == null || value < 0) {
+            throw new InvalidPlayerDataException(message, null, field, value);
         }
-        
-        if (request.getPriorityLevel() == null) {
-            throw new InvalidPlayerDataException("El nivel de prioridad es obligatorio", 
-                                               null, "priorityLevel", null);
+    }
+
+    private void validateRating(BigDecimal rating, String field, String missingMessage, String negativeMessage) {
+        requireValue(rating, field, missingMessage);
+        if (rating.compareTo(BigDecimal.ZERO) < 0) {
+            throw new InvalidPlayerDataException(negativeMessage, null, field, rating);
         }
-        
-        if (request.getMatchResult() == null) {
-            throw new InvalidPlayerDataException("El resultado del partido es obligatorio", 
-                                               null, "matchResult", null);
-        }
-        
-        if (request.getGoalsScored() == null || request.getGoalsScored() < 0) {
-            throw new InvalidPlayerDataException("Los goles anotados deben ser un número no negativo", 
-                                               null, "goalsScored", request.getGoalsScored());
-        }
-        
-        if (request.getAssistsMade() == null || request.getAssistsMade() < 0) {
-            throw new InvalidPlayerDataException("Las asistencias realizadas deben ser un número no negativo", 
-                                               null, "assistsMade", request.getAssistsMade());
-        }
-        
-        if (request.getWasMvp() == null) {
-            throw new InvalidPlayerDataException("El estatus MVP es obligatorio", 
-                                               null, "wasMvp", null);
-        }
-        
-        // Validar goles recibidos para roles defensivos
-        if ((request.getRoleType() == RoleType.DEFENSA || request.getRoleType() == RoleType.ARQUERO) 
-            && (request.getGoalsConceded() == null || request.getGoalsConceded() < 0)) {
-            throw new InvalidPlayerDataException(
-                "Los goles recibidos son obligatorios y no pueden ser negativos para roles defensivos", 
-                null, "goalsConceded", request.getGoalsConceded());
-        }
-        
-        logger.debug("Validación de solicitud completada exitosamente para rol {} con prioridad {}", 
-                    request.getRoleType(), request.getPriorityLevel());
     }
 
     /**
      * Valida que la solicitud de arquero rotativo contenga todos los datos requeridos.
-     * 
-     * @throws InvalidPlayerDataException si los datos son inválidos o están incompletos
      */
     private void validateRotativeRequest(RotativeGoalkeeperRequest request) {
         if (request == null) {
             throw new InvalidPlayerDataException("La solicitud de arquero rotativo no puede ser nula");
         }
-        
-        if (request.getCurrentGoalkeeperRating() == null) {
-            throw new InvalidPlayerDataException("La calificación actual de arquero es obligatoria", 
-                                               null, "currentGoalkeeperRating", null);
-        }
-        
-        if (request.getCurrentGoalkeeperRating().compareTo(BigDecimal.ZERO) < 0) {
-            throw new InvalidPlayerDataException("La calificación actual de arquero no puede ser negativa", 
-                                               null, "currentGoalkeeperRating", request.getCurrentGoalkeeperRating());
-        }
-        
-        if (request.getGoalkeeperPriority() == null) {
-            throw new InvalidPlayerDataException("El nivel de prioridad de arquero es obligatorio", 
-                                               null, "goalkeeperPriority", null);
-        }
-        
-        if (request.getMatchResult() == null) {
-            throw new InvalidPlayerDataException("El resultado del partido es obligatorio", 
-                                               null, "matchResult", null);
-        }
-        
-        logger.debug("Validación de solicitud de arquero rotativo completada exitosamente con prioridad {}", 
-                    request.getGoalkeeperPriority());
+
+        validateRating(request.getCurrentGoalkeeperRating(), "currentGoalkeeperRating",
+                "La calificación actual de arquero es obligatoria", "La calificación actual de arquero no puede ser negativa");
+        requireValue(request.getGoalkeeperPriority(), "goalkeeperPriority", "El nivel de prioridad de arquero es obligatorio");
+        requireValue(request.getMatchResult(), "matchResult", "El resultado del partido es obligatorio");
+
+        logger.debug("Validación de solicitud de arquero rotativo completada exitosamente con prioridad {}",
+                request.getGoalkeeperPriority());
     }
 }
