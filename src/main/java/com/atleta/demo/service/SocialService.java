@@ -21,6 +21,9 @@ import com.atleta.demo.enums.MatchTeamSide;
 import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.enums.RequestStatus;
 import com.atleta.demo.repository.*;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.access.AccessDeniedException;
@@ -52,6 +55,8 @@ public class SocialService {
     private final MatchRosterPolicy matchRosterPolicy;
     private final MatchLiveEventService matchLiveEventService;
     private final PushNotificationTokenRepository pushNotificationTokenRepository;
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public SocialService(
             PlayerProfileRepository playerProfileRepository,
@@ -234,8 +239,11 @@ public class SocialService {
 
     public SocialRequestResponse createMatchInvite(CreateMatchInviteRequest request) {
         long startedAtNanos = System.nanoTime();
-        Match match = matchRepository.findById(request.getMatchId())
+        Match loaded = matchRepository.findById(request.getMatchId())
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado"));
+        Match match = ClubMatchPolicy.applies(loaded) ? matchRepository.findByIdForUpdate(loaded.getId())
+                .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado")) : loaded;
+        ClubMatchPolicy.lockClubs(match, teamRepository);
         Team team = null;
         if (request.getTeamId() != null) {
             team = teamRepository.findById(request.getTeamId())
@@ -247,10 +255,25 @@ public class SocialService {
         PlayerProfile target = getPlayer(request.getTargetUuid());
         validateMatchInviteRequester(match, requester.getAtletaUuid());
         validateTeamBelongsToMatch(match, resolvedTeam);
+        if (ClubMatchPolicy.applies(match)) {
+            ClubMatchPolicy.requireOwnTarget(match, resolvedTeam, requester, target, teamMemberRepository);
+            var priorPlayer = matchPlayerRepository.findByMatchAndPlayer(match, target);
+            if (priorPlayer.isPresent() && !resolvedTeam.getId().equals(priorPlayer.get().getTeam().getId())) {
+                throw new IllegalArgumentException("El jugador ya pertenece al plantel contrario");
+            }
+            var previous = matchInviteRepository.findTopByMatchAndTargetOrderByCreatedAtDesc(match, target);
+            if (previous.isPresent() && (previous.get().getStatus() == RequestStatus.PENDIENTE
+                    || previous.get().getStatus() == RequestStatus.ACEPTADA)) {
+                if (previous.get().getTeam() == null || !resolvedTeam.getId().equals(previous.get().getTeam().getId())) {
+                    throw new IllegalArgumentException("El jugador ya fue convocado por otro club");
+                }
+                return toSocialResponse(previous.get());
+            }
+        }
         boolean selfInvite = requester.getAtletaUuid().equals(target.getAtletaUuid());
 
         if (selfInvite) {
-            if (match.getCreador() == null || !match.getCreador().getAtletaUuid().equals(requester.getAtletaUuid())) {
+            if (!ClubMatchPolicy.applies(match) && (match.getCreador() == null || !match.getCreador().getAtletaUuid().equals(requester.getAtletaUuid()))) {
                 throw new IllegalArgumentException("Solo el creador del partido puede auto-confirmarse");
             }
 
@@ -374,6 +397,9 @@ public class SocialService {
             validateMatchInviteRequester(match, requester.getAtletaUuid());
             validateTeamBelongsToMatch(match, team);
             PlayerProfile target = getPlayer(targetUuid);
+            if (ClubMatchPolicy.applies(match)) {
+                ClubMatchPolicy.requireOwnTarget(match, team, requester, target, teamMemberRepository);
+            }
             Optional<MatchInvite> previous = matchInviteRepository
                     .findTopByMatchAndTargetOrderByCreatedAtDesc(match, target);
 
@@ -419,10 +445,28 @@ public class SocialService {
         Match match = matchRepository.findByIdForUpdate(invite.getMatch().getId())
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado"));
 
+        if (ClubMatchPolicy.applies(match)) {
+            ClubMatchPolicy.lockClubs(match, teamRepository);
+            // The invite was read before the match lock. Refresh to avoid stale concurrent acceptance.
+            entityManager.refresh(invite, LockModeType.PESSIMISTIC_WRITE);
+            MatchInvite latest = matchInviteRepository.findTopByMatchAndTargetOrderByCreatedAtDesc(match, invite.getTarget())
+                    .orElseThrow(() -> new IllegalArgumentException("Invitacion no encontrada"));
+            if (!invite.getId().equals(latest.getId())) {
+                throw new IllegalArgumentException("Esta invitacion fue reemplazada por una convocatoria mas reciente");
+            }
+        }
         if (match.getEstado() != com.atleta.demo.enums.MatchStatus.CREADO) {
             throw new IllegalArgumentException("La convocatoria ya esta cerrada para este partido");
         }
 
+        if (ClubMatchPolicy.applies(match) && requestedAcceptance) {
+            Team invitedTeam = invite.getTeam();
+            if (invitedTeam == null || !teamMemberRepository.isActiveMember(invitedTeam, invite.getTarget())) {
+                throw new AccessDeniedException("No perteneces al club que te convoco");
+            }
+            MatchTeamSide side = resolveTeamSideForInvite(match, invitedTeam, invite.getTarget().getAtletaUuid(), null);
+            ClubMatchPolicy.validateInviteWindow(match, side);
+        }
         if (invite.getStatus() == RequestStatus.ACEPTADA || invite.getStatus() == RequestStatus.LISTA_ESPERA) {
             if (requestedAcceptance) {
                 throw new IllegalArgumentException("La invitacion ya fue aceptada");
@@ -433,7 +477,7 @@ public class SocialService {
             invite.setRespondedAt(LocalDateTime.now());
             invite = matchInviteRepository.save(invite);
             ensureMatchParticipationFromInvite(invite, false);
-            if (releasedRosterSlot) {
+            if (releasedRosterSlot && !ClubMatchPolicy.applies(match)) {
                 matchPlayerRepository.flush();
                 promoteFirstWaitlisted(match);
             }
@@ -530,6 +574,7 @@ public class SocialService {
      * acceptances are serialized and only the earliest responses get a spot.
      */
     private boolean hasRosterSlot(Match match, MatchInvite invite) {
+        if (ClubMatchPolicy.applies(match)) return true;
         if (!hasRosterSlot(match)) return false;
         if (match.getMatchType() == com.atleta.demo.enums.MatchType.INTERNAL || requiresAutoSideBalance(match)) return true;
         Team team = resolveTeamForInvite(invite);
@@ -538,6 +583,7 @@ public class SocialService {
     }
 
     private boolean hasRosterSlot(Match match) {
+        if (ClubMatchPolicy.applies(match)) return true;
         int matchCapacity = matchRosterPolicy.playersPerTeamByModality(match.getModalidad()) * 2;
         long confirmed = matchRosterPolicy.confirmedPlayerCount(match, matchPlayerRepository.findByMatch(match));
         return confirmed < matchCapacity;
@@ -696,6 +742,9 @@ public class SocialService {
             throw new AccessDeniedException("Se requiere usuario autenticado");
         }
 
+        if (ClubMatchPolicy.applies(match)
+                && ClubMatchPolicy.captainSide(match, actorUuid, teamMemberRepository) != null) return;
+
         if (match.getCreador() != null && actorUuid.equals(match.getCreador().getAtletaUuid())) {
             return;
         }
@@ -715,6 +764,11 @@ public class SocialService {
     private void validateMatchInviteRequester(Match match, UUID actorUuid) {
         if (actorUuid == null) {
             throw new AccessDeniedException("Se requiere usuario autenticado");
+        }
+
+        if (ClubMatchPolicy.applies(match)) {
+            ClubMatchPolicy.requireCaptain(match, actorUuid, teamMemberRepository);
+            return;
         }
 
         if (match.getCreador() != null && actorUuid.equals(match.getCreador().getAtletaUuid())) {
@@ -775,6 +829,18 @@ public class SocialService {
             return player.getAlias().trim();
         }
         return player.getAtletaUuid().toString();
+    }
+
+    public void notifyClubChallenge(PlayerProfile recipient, Long matchId, String rivalClubName) {
+        createNotification(recipient, NotificationType.INVITACION_PARTIDO,
+                "Desafio entre clubes", rivalClubName + " desafio a tu equipo al partido #" + matchId,
+                "CLUB_CHALLENGE", matchId);
+    }
+
+    public void notifyClubChallengeDecision(PlayerProfile recipient, Long matchId, boolean accepted) {
+        createNotification(recipient, NotificationType.RESPUESTA_INVITACION_PARTIDO,
+                "Desafio respondido", "El club rival " + (accepted ? "acepto" : "rechazo") + " el partido #" + matchId,
+                "CLUB_CHALLENGE", matchId);
     }
 
     private AppNotification createNotification(
@@ -877,6 +943,11 @@ public class SocialService {
         if (!accepted) {
             if (matchPlayer != null) {
                 matchPlayer.setConfirmado(false);
+                if (ClubMatchPolicy.applies(match)) {
+                    matchPlayer.setStarter(null);
+                    matchPlayer.setPlayed(null);
+                    ClubMatchPolicy.invalidateLineup(match, matchPlayer.getTeam());
+                }
                 matchPlayerRepository.save(matchPlayer);
             }
             return;
@@ -892,6 +963,10 @@ public class SocialService {
             throw new IllegalArgumentException("El jugador no tiene posicion registrada para confirmar participacion");
         }
 
+        if (ClubMatchPolicy.applies(match) && matchPlayer != null
+                && !team.getId().equals(matchPlayer.getTeam().getId())) {
+            throw new IllegalArgumentException("No se puede cambiar un jugador al club contrario");
+        }
         if (matchPlayer == null) {
             matchPlayer = new MatchPlayer(match, team, player, position, PlayerRole.JUGADOR);
         } else {
@@ -902,8 +977,17 @@ public class SocialService {
             }
         }
 
-        matchPlayer.setTeamSide(resolveTeamSideForInvite(match, team, player.getAtletaUuid(), matchPlayer.getTeamSide()));
+        matchPlayer.setTeamSide(ClubMatchPolicy.applies(match) ? resolveTeamSide(match, team)
+                : resolveTeamSideForInvite(match, team, player.getAtletaUuid(), matchPlayer.getTeamSide()));
         matchPlayer.setConfirmado(true);
+        if (ClubMatchPolicy.applies(match)) {
+            matchPlayer.setStarter(null);
+            matchPlayer.setPlayed(null);
+            if (teamMemberRepository.findActiveCaptainTeamIds(player.getAtletaUuid()).contains(team.getId())) {
+                matchPlayer.setRol(PlayerRole.CAPITAN);
+            }
+            ClubMatchPolicy.invalidateLineup(match, team);
+        }
         matchPlayerRepository.save(matchPlayer);
     }
 

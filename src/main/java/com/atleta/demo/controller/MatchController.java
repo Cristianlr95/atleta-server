@@ -553,6 +553,12 @@ public class MatchController {
      * Confirma un evento por parte de un equipo (local o visitante).
      * Requisitos: 8.2, 8.5 (confirmación de equipos y actualización automática de estadísticas)
      */
+    @DeleteMapping("/events/{eventId}")
+    public ResponseEntity<Void> rejectPendingClubEvent(@PathVariable Long eventId, @AuthenticationPrincipal Jwt jwt) {
+        matchService.rejectPendingClubEvent(eventId, AuthenticatedUserUtils.currentUserUuid(jwt));
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping("/events/{eventId}/confirm")
     @Operation(summary = "Confirmar evento de partido", 
                description = "Confirma un evento por parte del equipo local o visitante, actualizando estadísticas automáticamente")

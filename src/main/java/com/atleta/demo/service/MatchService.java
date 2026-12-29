@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.Map;
@@ -139,6 +140,10 @@ public class MatchService {
         Match match = matchRepository.findByIdForUpdate(request.getMatchId())
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + request.getMatchId()));
 
+        if (ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("En un desafio solo se ingresa mediante convocatoria del propio capitan");
+        }
+
         // Buscar el jugador (Requisito 7.1)
         PlayerProfile player = playerProfileRepository.findById(request.getPlayerUuid())
                 .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + request.getPlayerUuid()));
@@ -187,6 +192,10 @@ public class MatchService {
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
 
+        if (ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("Confirma la invitacion de tu capitan");
+        }
+
         PlayerProfile player = playerProfileRepository.findById(playerUuid)
                 .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + playerUuid));
 
@@ -202,6 +211,10 @@ public class MatchService {
     public MatchPlayerResponse removePlayerFromMatch(Long matchId, UUID playerUuid) {
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
+
+        if (ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("Cancela tu convocatoria mediante la invitacion antes del inicio");
+        }
 
         PlayerProfile player = playerProfileRepository.findById(playerUuid)
                 .orElseThrow(() -> new IllegalArgumentException("Jugador no encontrado: " + playerUuid));
@@ -221,6 +234,10 @@ public class MatchService {
     public List<MatchPlayerResponse> importTeamPlayers(Long matchId, Long teamId, UUID actorUuid) {
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
+
+        if (ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("Cada capitan convoca exclusivamente a su club");
+        }
 
         Team team = teamRepository.findById(teamId)
                 .orElseThrow(() -> new IllegalArgumentException("Equipo no encontrado: " + teamId));
@@ -282,6 +299,10 @@ public class MatchService {
                 .orElseThrow(() -> new IllegalArgumentException("Equipo no encontrado: " + teamId));
 
         if (actorUuid != null) {
+            if (ClubMatchPolicy.applies(match)
+                    || (!Boolean.TRUE.equals(esLocal) && match.getMatchType() != MatchType.INTERNAL)) {
+                throw new AccessDeniedException("Crea un desafio entre clubes mediante la convocatoria autorizada");
+            }
             validateResponsibleActor(match, actorUuid);
         }
 
@@ -316,6 +337,9 @@ public class MatchService {
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
 
+        if (ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("Cada capitan define solo los titulares de su club");
+        }
         ensureCreatorParticipation(match, resolveDefaultTeamForCreator(match));
         validateResponsibleActor(match, actorUuid);
         matchRosterPolicy.validateTeamAssignmentWindow(match);
@@ -384,8 +408,14 @@ public class MatchService {
         }
         validateClosePreviewState(match);
 
-        List<MatchPlayer> players = matchPlayerRepository.findByMatch(match).stream()
+        List<MatchPlayer> allParticipants = matchPlayerRepository.findByMatch(match);
+        if (ClubMatchPolicy.applies(match) && !ClubMatchPolicy.canClose(match, allParticipants,
+                matchRosterPolicy.playersPerTeamByModality(match.getModalidad()))) {
+            throw new IllegalStateException("Ambos capitanes deben confirmar quienes jugaron");
+        }
+        List<MatchPlayer> players = allParticipants.stream()
                 .filter(item -> Boolean.TRUE.equals(item.getConfirmado()))
+                .filter(item -> !ClubMatchPolicy.applies(match) || Boolean.TRUE.equals(item.getPlayed()))
                 .collect(Collectors.toList());
 
         if (players.isEmpty()) {
@@ -395,6 +425,10 @@ public class MatchService {
         Map<UUID, Integer> requestedGoals = request != null && request.getGoalsByPlayer() != null
                 ? request.getGoalsByPlayer()
                 : Map.of();
+        if (ClubMatchPolicy.applies(match) && !players.stream().map(p -> p.getPlayer().getAtletaUuid())
+                .collect(Collectors.toSet()).containsAll(requestedGoals.keySet())) {
+            throw new IllegalArgumentException("Solo los participantes efectivos pueden recibir goles");
+        }
         if (requestedGoals.values().stream().anyMatch(value -> value == null || value < 0)) {
             throw new IllegalArgumentException("Los goles por jugador no pueden ser negativos");
         }
@@ -474,6 +508,7 @@ public class MatchService {
         // Serialize event registration with confirmation and finalization.
         Match match = matchRepository.findByIdForUpdate(request.getMatchId())
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + request.getMatchId()));
+        ClubMatchPolicy.lockClubs(match, teamRepository);
         validateMatchIniciado(match);
         validateDataCaptureWindow(match);
 
@@ -490,6 +525,7 @@ public class MatchService {
         if (!Boolean.TRUE.equals(scorerParticipation.getConfirmado())) {
             throw new IllegalArgumentException("No se pueden registrar eventos para jugadores no confirmados");
         }
+        ClubMatchPolicy.validateEventPlayer(match, scorerParticipation);
         if (scorerParticipation.getTeam() == null
                 || scorerParticipation.getTeam().getId() == null
                 || !scorerParticipation.getTeam().getId().equals(team.getId())) {
@@ -508,6 +544,9 @@ public class MatchService {
 
         // Agregar asistente si es un gol y se especifica (Requisito 8.3)
         if (request.getEventType() == EventType.GOL && request.getAssistPlayerUuid() != null) {
+            if (ClubMatchPolicy.applies(match) && request.getPlayerUuid().equals(request.getAssistPlayerUuid())) {
+                throw new IllegalArgumentException("El goleador no puede ser su propio asistente");
+            }
             PlayerProfile assistPlayer = playerProfileRepository.findById(request.getAssistPlayerUuid())
                     .orElseThrow(() -> new IllegalArgumentException("Jugador asistente no encontrado: " + request.getAssistPlayerUuid()));
             MatchPlayer assistParticipation = matchPlayerRepository.findByMatchAndPlayer(match, assistPlayer)
@@ -515,6 +554,7 @@ public class MatchService {
             if (!Boolean.TRUE.equals(assistParticipation.getConfirmado())) {
                 throw new IllegalArgumentException("No se pueden asignar asistencias a jugadores no confirmados");
             }
+            ClubMatchPolicy.validateEventPlayer(match, assistParticipation);
             if (assistParticipation.getTeam() == null
                     || assistParticipation.getTeam().getId() == null
                     || !assistParticipation.getTeam().getId().equals(team.getId())) {
@@ -525,12 +565,19 @@ public class MatchService {
 
         // En flujo de cierre centralizado (creador/capitan), dejamos el evento cerrado de inmediato
         // para evitar bloqueo por eventos pendientes al finalizar el partido.
-        event.confirmByHome();
-        event.confirmByAway();
+        if (ClubMatchPolicy.applies(match)) {
+            MatchTeamSide actorSide = ClubMatchPolicy.requireCaptain(match, registeredByUuid, teamMemberRepository);
+            if (actorSide == MatchTeamSide.LOCAL) event.confirmByHome();
+            else event.confirmByAway();
+        } else {
+            event.confirmByHome();
+            event.confirmByAway();
+        }
 
         event = matchEventRepository.save(event);
+        ClubMatchPolicy.invalidateResultConfirmation(match);
 
-        if (event.isGol()) {
+        if (event.isGol() && event.isFullyConfirmed()) {
             matchPendingEventClosureService.applyGoalToTeamScore(event);
         }
         return matchResponseMapper.toMatchEventResponse(event);
@@ -540,12 +587,35 @@ public class MatchService {
      * Confirma un evento por parte de un equipo (local o visitante).
      * Requisito 8.2
      */
+    public void rejectPendingClubEvent(Long eventId, UUID actorUuid) {
+        Long matchId = matchEventRepository.findMatchIdByEventId(eventId)
+                .orElseThrow(() -> new IllegalArgumentException("Evento no encontrado"));
+        Match match = matchRepository.findByIdForUpdate(matchId)
+                .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado"));
+        if (!ClubMatchPolicy.applies(match)) {
+            throw new AccessDeniedException("Solo se pueden retirar eventos pendientes en desafios entre clubes");
+        }
+        ClubMatchPolicy.lockClubs(match, teamRepository);
+        ClubMatchPolicy.requireCaptain(match, actorUuid, teamMemberRepository);
+        validateMatchIniciado(match);
+        validateDataCaptureWindow(match);
+        MatchEvent event = matchEventRepository.findById(eventId)
+                .orElseThrow(() -> new IllegalArgumentException("Evento no encontrado"));
+        if (event.isFullyConfirmed()) {
+            throw new IllegalArgumentException("Un evento validado por ambos capitanes no se puede retirar");
+        }
+        matchEventRepository.delete(event);
+        matchEventRepository.flush();
+        ClubMatchPolicy.invalidateResultConfirmation(match);
+    }
+
     public MatchEventResponse confirmEvent(Long eventId, UUID confirmingPlayerUuid, Boolean isLocalTeam) {
         // Read the scalar ID first: do not cache the event before acquiring the match lock.
         Long matchId = matchEventRepository.findMatchIdByEventId(eventId)
                 .orElseThrow(() -> new IllegalArgumentException("Evento no encontrado: " + eventId));
         Match match = matchRepository.findByIdForUpdate(matchId)
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
+        ClubMatchPolicy.lockClubs(match, teamRepository);
         validateMatchIniciado(match);
         validateDataCaptureWindow(match);
         MatchEvent event = matchEventRepository.findById(eventId)
@@ -555,10 +625,17 @@ public class MatchService {
                 .orElseThrow(() -> new IllegalArgumentException("Jugador confirmador no encontrado: " + confirmingPlayerUuid));
 
         // Verificar que el jugador participe en el partido
-        if (!matchPlayerRepository.existsByMatchAndPlayer(event.getMatch(), confirmingPlayer)) {
-            throw new IllegalArgumentException("El jugador no participa en este partido");
+        if (ClubMatchPolicy.applies(match)) {
+            MatchTeamSide actorSide = ClubMatchPolicy.requireCaptain(match, confirmingPlayerUuid, teamMemberRepository);
+            if (!Objects.equals(isLocalTeam, actorSide == MatchTeamSide.LOCAL)) {
+                throw new AccessDeniedException("Solo puedes confirmar eventos por tu propio club");
+            }
+        } else {
+            if (!matchPlayerRepository.existsByMatchAndPlayer(event.getMatch(), confirmingPlayer)) {
+                throw new IllegalArgumentException("El jugador no participa en este partido");
+            }
+            validateResponsibleActor(event.getMatch(), confirmingPlayerUuid);
         }
-        validateResponsibleActor(event.getMatch(), confirmingPlayerUuid);
 
         // Retrying a confirmation must not write the same goal a second time.
         if ((isLocalTeam && Boolean.TRUE.equals(event.getConfirmedByHome()))
@@ -575,6 +652,7 @@ public class MatchService {
         }
 
         event = matchEventRepository.save(event);
+        ClubMatchPolicy.invalidateResultConfirmation(match);
 
         // Si estÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¡ completamente confirmado, actualizar estadÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â­sticas (Requisito 8.5)
         if (!wasFullyConfirmed && event.isFullyConfirmed() && event.isGol()) {
@@ -594,10 +672,14 @@ public class MatchService {
     }
 
     public MatchResponse changeMatchStatus(Long matchId, MatchStatus newStatus, UUID actorUuid) {
-        Match match = (newStatus == MatchStatus.FINALIZADO
+        Match loaded = (newStatus == MatchStatus.FINALIZADO
                 ? matchRepository.findByIdForUpdate(matchId) : matchRepository.findById(matchId))
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
+        Match match = newStatus != MatchStatus.FINALIZADO && ClubMatchPolicy.applies(loaded)
+                ? matchRepository.findByIdForUpdate(matchId).orElseThrow(() -> new IllegalArgumentException("Partido no encontrado"))
+                : loaded;
 
+        ClubMatchPolicy.lockClubs(match, teamRepository);
         // Validar transiciones de estado
         matchStatusPolicy.validateTransition(match.getEstado(), newStatus);
 
@@ -612,6 +694,11 @@ public class MatchService {
 
         if (newStatus == MatchStatus.INICIADO) {
             List<MatchPlayer> players = matchPlayerRepository.findByMatch(match);
+            if (ClubMatchPolicy.applies(match) && (match.getFechaHoraProgramada().isAfter(LocalDateTime.now())
+                    || !ClubMatchPolicy.canStart(match, players, matchRosterPolicy.playersPerTeamByModality(match.getModalidad()))
+                    || !ClubMatchPolicy.startersStillActive(players, teamMemberRepository))) {
+                throw new IllegalArgumentException("Debe llegar la hora programada y ambos capitanes aceptar y definir titulares");
+            }
             if (!matchRosterPolicy.hasMinimumConfirmedPlayers(match, players)) {
                 throw new IllegalArgumentException("No se puede iniciar: faltan jugadores confirmados para la modalidad");
             }
@@ -629,6 +716,13 @@ public class MatchService {
             validateMatchIniciado(match);
             matchStatusPolicy.validateCloseWindow(match, LocalDateTime.now());
             matchPostMatchRatingService.validateFriendlyMatchTeamCount(match);
+            if (ClubMatchPolicy.applies(match) && !ClubMatchPolicy.canClose(match, matchPlayerRepository.findByMatch(match),
+                    matchRosterPolicy.playersPerTeamByModality(match.getModalidad()))) {
+                throw new IllegalArgumentException("Ambos capitanes deben confirmar los participantes efectivos");
+            }
+            if (ClubMatchPolicy.applies(match) && (!match.isHomeResultConfirmed() || !match.isAwayResultConfirmed())) {
+                throw new IllegalArgumentException("Ambos capitanes deben confirmar el marcador definitivo");
+            }
             if (!matchRosterPolicy.hasMinimumConfirmedPlayers(match, matchPlayerRepository.findByMatch(match))) {
                 match.setEstado(MatchStatus.INVALIDO);
                 match.setValidationStatus(MatchValidationStatus.INVALID_CONFIRMATION_THRESHOLD);
@@ -707,6 +801,7 @@ public class MatchService {
                 .orElseThrow(() -> new IllegalArgumentException("Partido no encontrado: " + matchId));
         boolean isCreator = match.getCreador() != null
                 && match.getCreador().getAtletaUuid().equals(viewerUuid);
+        if (ClubMatchPolicy.applies(match) && ClubMatchPolicy.captainSide(match, viewerUuid, teamMemberRepository) != null) return;
         boolean isParticipant = matchPlayerRepository
                 .findByMatchAndPlayerAtletaUuid(match, viewerUuid)
                 .isPresent();
@@ -772,6 +867,10 @@ public class MatchService {
             throw new IllegalArgumentException("Se requiere usuario responsable");
         }
 
+        if (ClubMatchPolicy.applies(match)) {
+            ClubMatchPolicy.requireCaptain(match, actorUuid, teamMemberRepository);
+            return;
+        }
         if (match.getCreador() != null && actorUuid.equals(match.getCreador().getAtletaUuid())) {
             return;
         }
@@ -825,6 +924,9 @@ public class MatchService {
 
         MatchPlayer creatorParticipation = new MatchPlayer(match, team, match.getCreador(), position, PlayerRole.CAPITAN);
         creatorParticipation.setConfirmado(true);
+        if (match.getMatchType() != MatchType.INTERNAL) {
+            creatorParticipation.setTeamSide(resolveTeamSide(match, team));
+        }
         matchPlayerRepository.save(creatorParticipation);
     }
 

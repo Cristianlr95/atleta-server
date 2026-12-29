@@ -41,6 +41,14 @@ public class MatchPlayerResponse {
 
     private MatchTeamSide teamSide;
 
+    private Boolean starter;
+    private Boolean played;
+
+    public Boolean getStarter() { return starter; }
+    public void setStarter(Boolean value) { starter = value; }
+    public Boolean getPlayed() { return played; }
+    public void setPlayed(Boolean value) { played = value; }
+
     // Constructors
     public MatchPlayerResponse() {
     }

@@ -67,6 +67,23 @@ public class MatchPlayer extends BaseEntity {
     @Column(name = "team_side", length = 16)
     private MatchTeamSide teamSide;
 
+    @Column(name = "starter")
+    private Boolean starter;
+
+    @Column(name = "played")
+    private Boolean played;
+
+    public Boolean getStarter() { return starter; }
+    public void setStarter(Boolean value) { starter = value; }
+    public Boolean getPlayed() { return played; }
+    public void setPlayed(Boolean value) { played = value; }
+
+    /** Invitations are not appearances. Preserve legacy semantics only for legacy matches. */
+    public boolean isEligibleForResult() {
+        return Boolean.TRUE.equals(confirmado)
+                && (match == null || match.getClubChallengeStatus() == null || Boolean.TRUE.equals(played));
+    }
+
     // Constructors
     public MatchPlayer() {
         // Constructor por defecto para JPA

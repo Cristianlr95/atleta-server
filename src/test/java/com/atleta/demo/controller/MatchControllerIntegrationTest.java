@@ -277,7 +277,7 @@ public class MatchControllerIntegrationTest {
     }
 
     @Test
-    void testCreateMatchOrchestrated_AssignsExplicitRivalAndInvitesByClub() throws Exception {
+    void testCreateMatchOrchestrated_RejectsLegacyUnilateralRivalInvites() throws Exception {
         Team rival = new Team();
         rival.setNombre("QA Rival");
         rival.setCreador(playerProfileRepository.findById(testPlayerUuid).orElseThrow());
@@ -292,15 +292,11 @@ public class MatchControllerIntegrationTest {
                         .header("Idempotency-Key", "create-match-rival-123")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(payload)))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.match.matchTeams", hasSize(2)))
-                .andExpect(jsonPath("$.invitations", hasSize(1)))
-                .andExpect(jsonPath("$.invitations[0].targetUuid").value(testPlayerUuid.toString()))
-                .andExpect(jsonPath("$.invitations[0].teamId").value(rival.getId().intValue()));
+                .andExpect(status().isForbidden());
 
-        assertThat(matchRepository.count(), is(1L));
-        assertThat(matchTeamRepository.count(), is(2L));
-        assertThat(matchInviteRepository.count(), is(1L));
+        assertThat(matchRepository.count(), is(0L));
+        assertThat(matchTeamRepository.count(), is(0L));
+        assertThat(matchInviteRepository.count(), is(0L));
     }
 
     @Test

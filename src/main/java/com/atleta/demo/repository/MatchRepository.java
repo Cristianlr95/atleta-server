@@ -28,6 +28,15 @@ public interface MatchRepository extends JpaRepository<Match, Long> {
 
     Optional<Match> findByCreadorAtletaUuidAndCreationIdempotencyKey(UUID creadorUuid, String creationIdempotencyKey);
 
+    @Query("""
+            SELECT DISTINCT m FROM Match m JOIN m.matchTeams mt
+            WHERE m.clubChallengeStatus IS NOT NULL AND mt.team.id IN :teamIds
+              AND m.estado IN ('CREADO', 'INICIADO')
+            ORDER BY m.fechaHoraProgramada ASC
+            """)
+    List<Match> findOpenClubChallenges(@Param("teamIds") List<Long> teamIds);
+
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT m FROM Match m WHERE m.id = :matchId")
     Optional<Match> findByIdForUpdate(@Param("matchId") Long matchId);

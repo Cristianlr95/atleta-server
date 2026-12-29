@@ -207,11 +207,12 @@ public class MatchMvpService {
 
     private Map<UUID, PlayerProfile> resolveEligibleParticipants(Match match) {
         Map<UUID, PlayerProfile> participants = matchPlayerRepository.findConfirmedPlayersByMatch(match).stream()
+                .filter(p -> !ClubMatchPolicy.applies(match) || Boolean.TRUE.equals(p.getPlayed()))
                 .map(MatchPlayer::getPlayer)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toMap(PlayerProfile::getAtletaUuid, p -> p, (a, b) -> a, HashMap::new));
 
-        if (match.getCreador() != null && match.getCreador().getAtletaUuid() != null) {
+        if (!ClubMatchPolicy.applies(match) && match.getCreador() != null && match.getCreador().getAtletaUuid() != null) {
             participants.putIfAbsent(match.getCreador().getAtletaUuid(), match.getCreador());
         }
 

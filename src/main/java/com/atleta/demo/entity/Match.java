@@ -1,6 +1,7 @@
 package com.atleta.demo.entity;
 
 import com.atleta.demo.enums.MatchMode;
+import com.atleta.demo.enums.ClubChallengeStatus;
 import com.atleta.demo.enums.MatchGenderCategory;
 import com.atleta.demo.enums.MatchStatus;
 import com.atleta.demo.enums.MatchType;
@@ -177,6 +178,44 @@ public class Match extends BaseEntity {
      */
     @OneToMany(mappedBy = "match", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<MatchEvent> events = new ArrayList<>();
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "club_challenge_status", length = 16)
+    private ClubChallengeStatus clubChallengeStatus;
+
+    @Column(name = "home_lineup_ready", nullable = false)
+    private boolean homeLineupReady;
+
+    @Column(name = "away_lineup_ready", nullable = false)
+    private boolean awayLineupReady;
+
+    @Column(name = "home_participation_confirmed", nullable = false)
+    private boolean homeParticipationConfirmed;
+
+    @Column(name = "away_participation_confirmed", nullable = false)
+    private boolean awayParticipationConfirmed;
+
+    @Column(name = "home_result_confirmed", nullable = false)
+    private boolean homeResultConfirmed;
+
+    @Column(name = "away_result_confirmed", nullable = false)
+    private boolean awayResultConfirmed;
+
+    public boolean isHomeResultConfirmed() { return homeResultConfirmed; }
+    public void setHomeResultConfirmed(boolean value) { homeResultConfirmed = value; }
+    public boolean isAwayResultConfirmed() { return awayResultConfirmed; }
+    public void setAwayResultConfirmed(boolean value) { awayResultConfirmed = value; }
+
+    public ClubChallengeStatus getClubChallengeStatus() { return clubChallengeStatus; }
+    public void setClubChallengeStatus(ClubChallengeStatus value) { clubChallengeStatus = value; }
+    public boolean isHomeLineupReady() { return homeLineupReady; }
+    public void setHomeLineupReady(boolean value) { homeLineupReady = value; }
+    public boolean isAwayLineupReady() { return awayLineupReady; }
+    public void setAwayLineupReady(boolean value) { awayLineupReady = value; }
+    public boolean isHomeParticipationConfirmed() { return homeParticipationConfirmed; }
+    public void setHomeParticipationConfirmed(boolean value) { homeParticipationConfirmed = value; }
+    public boolean isAwayParticipationConfirmed() { return awayParticipationConfirmed; }
+    public void setAwayParticipationConfirmed(boolean value) { awayParticipationConfirmed = value; }
 
     // Constructors
     public Match() {

@@ -9,6 +9,8 @@ import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.MatchType;
+import com.atleta.demo.enums.ClubChallengeStatus;
+import com.atleta.demo.entity.TeamMember;
 import com.atleta.demo.repository.MatchRepository;
 import com.atleta.demo.repository.PlayerProfileRepository;
 import com.atleta.demo.repository.TeamMemberRepository;
@@ -101,11 +103,27 @@ public class OrchestratedMatchCreationService {
         if (targetProfiles.size() != allTargets.size()) {
             throw new IllegalArgumentException("Uno o mas jugadores invitados no existen");
         }
+        TeamMember rivalCaptain = null;
         if (rival != null) {
+            // New external matches are challenges, not unilateral selections of a rival roster.
+            if (!awayTargets.isEmpty()) {
+                throw new AccessDeniedException("El capitan visitante debe convocar su propio plantel");
+            }
+            List.of(team.getId(), rival.getId()).stream().sorted().forEach(id -> teamRepository.findByIdForUpdate(id)
+                    .filter(candidate -> !Boolean.TRUE.equals(candidate.getArchived()))
+                    .orElseThrow(() -> new IllegalArgumentException("El club ya no esta activo")));
+            if (!teamMemberRepository.findActiveCaptainTeamIds(actorUuid).contains(team.getId())) {
+                throw new AccessDeniedException("Solo el capitan activo del equipo local puede desafiar otro club");
+            }
+            List<TeamMember> rivalCaptains = teamMemberRepository.findCaptainsByTeam(rival);
+            if (rivalCaptains.size() != 1 || actorUuid.equals(rivalCaptains.get(0).getPlayer().getAtletaUuid())) {
+                throw new IllegalArgumentException("El rival debe tener un capitan activo distinto");
+            }
+            rivalCaptain = rivalCaptains.get(0);
             for (PlayerProfile player : targetProfiles) {
-                if (awayTargets.contains(player.getAtletaUuid())
-                        && !player.equals(rival.getCreador()) && !teamMemberRepository.isActiveMember(rival, player)) {
-                    throw new IllegalArgumentException("Un convocado visitante no pertenece al equipo rival");
+                if (!teamMemberRepository.isActiveMember(team, player) || player.getAthlete() == null
+                        || player.getAthlete().getDeletedAt() != null) {
+                    throw new AccessDeniedException("Los convocados deben pertenecer al club local");
                 }
             }
         }
@@ -120,12 +138,15 @@ public class OrchestratedMatchCreationService {
         matchService.addTeamToMatch(created.getId(), team.getId(), true, actorUuid);
 
         if (rival != null) {
-            matchService.addTeamToMatch(created.getId(), rival.getId(), false, actorUuid);
+            // Trusted orchestration already validated both clubs and the local captain.
+            matchService.addTeamToMatch(created.getId(), rival.getId(), false);
+            persisted.setClubChallengeStatus(ClubChallengeStatus.PENDING);
+            matchRepository.saveAndFlush(persisted);
         }
         List<SocialRequestResponse> invitations = new ArrayList<>();
         invitations.addAll(inviteRoster(created.getId(), team.getId(), actorUuid, distinctTargets, request.getInvitationMessage()));
-        if (rival != null) {
-            invitations.addAll(inviteRoster(created.getId(), rival.getId(), actorUuid, awayTargets, request.getInvitationMessage()));
+        if (rivalCaptain != null) {
+            socialService.notifyClubChallenge(rivalCaptain.getPlayer(), created.getId(), team.getNombre());
         }
 
         return new OrchestratedMatchCreationResponse(

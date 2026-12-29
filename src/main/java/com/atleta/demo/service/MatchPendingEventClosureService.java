@@ -40,6 +40,9 @@ public class MatchPendingEventClosureService {
         if (pendingEvents.isEmpty()) {
             return;
         }
+        if (ClubMatchPolicy.applies(match)) {
+            throw new IllegalArgumentException("El capitan contrario debe confirmar todos los eventos antes del cierre");
+        }
 
         for (MatchEvent event : pendingEvents) {
             boolean wasFullyConfirmed = event.isFullyConfirmed();

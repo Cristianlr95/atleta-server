@@ -51,6 +51,13 @@ public class MatchResponseMapper {
         response.setModalidad(match.getModalidad());
         response.setCategoriaGenero(match.getCategoriaGenero());
         response.setMatchType(match.getMatchType());
+        response.setClubChallengeStatus(match.getClubChallengeStatus());
+        response.setHomeLineupReady(match.isHomeLineupReady());
+        response.setAwayLineupReady(match.isAwayLineupReady());
+        response.setHomeParticipationConfirmed(match.isHomeParticipationConfirmed());
+        response.setAwayParticipationConfirmed(match.isAwayParticipationConfirmed());
+        response.setHomeResultConfirmed(match.isHomeResultConfirmed());
+        response.setAwayResultConfirmed(match.isAwayResultConfirmed());
         response.setRotativeGoalkeeper(match.isRotativeGoalkeeper());
         response.setFechaHoraProgramada(match.getFechaHoraProgramada());
         response.setLatitud(match.getLatitud());
@@ -85,7 +92,7 @@ public class MatchResponseMapper {
                 .map(this::toMatchPlayerResponse)
                 .collect(Collectors.toCollection(ArrayList::new));
 
-        if (match.getCreador() != null) {
+        if (match.getCreador() != null && !ClubMatchPolicy.applies(match)) {
             boolean creatorIncluded = playerResponses.stream()
                     .anyMatch(player -> player.getPlayer() != null
                             && match.getCreador().getAtletaUuid().equals(player.getPlayer().getAtletaUuid()));
@@ -116,6 +123,8 @@ public class MatchResponseMapper {
         response.setRol(matchPlayer.getRol());
         response.setConfirmado(matchPlayer.getConfirmado());
         response.setTeamSide(matchPlayer.getTeamSide());
+        response.setStarter(matchPlayer.getStarter());
+        response.setPlayed(matchPlayer.getPlayed());
 
         if (matchPlayer.getPlayer() != null) {
             response.setPlayer(toPlayerProfileResponse(matchPlayer.getPlayer()));

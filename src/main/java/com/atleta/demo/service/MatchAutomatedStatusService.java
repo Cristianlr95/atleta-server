@@ -8,6 +8,9 @@ import com.atleta.demo.enums.MatchValidationStatus;
 import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
+import com.atleta.demo.repository.TeamMemberRepository;
+import com.atleta.demo.repository.TeamRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -29,6 +32,11 @@ public class MatchAutomatedStatusService {
     private final MatchPlayerRepository matchPlayerRepository;
     private final MatchPlayerHistoryService matchPlayerHistoryService;
     private final MatchRosterPolicy matchRosterPolicy;
+    // Only required for new club challenges; legacy callers/tests keep their original dependency contract.
+    @Autowired
+    private TeamMemberRepository teamMembers;
+    @Autowired
+    private TeamRepository teams;
 
     public MatchAutomatedStatusService(MatchRepository matchRepository,
                                        MatchTeamRepository matchTeamRepository,
@@ -57,7 +65,14 @@ public class MatchAutomatedStatusService {
         }
 
         List<Match> toStart = new ArrayList<>();
-        for (Match match : readyMatches) {
+        for (Match candidate : readyMatches) {
+            Match match = ClubMatchPolicy.applies(candidate)
+                    ? matchRepository.findByIdForUpdate(candidate.getId()).orElse(null) : candidate;
+            if (match == null) continue;
+            if (ClubMatchPolicy.applies(match)) {
+                try { ClubMatchPolicy.lockClubs(match, teams); }
+                catch (IllegalArgumentException unavailableClub) { continue; }
+            }
             if (match.getEstado() != MatchStatus.CREADO || !canAutoStart(match, now)) {
                 continue;
             }
@@ -149,6 +164,11 @@ public class MatchAutomatedStatusService {
             return false;
         }
 
+        if (ClubMatchPolicy.applies(match)) {
+            List<MatchPlayer> players = matchPlayerRepository.findByMatch(match);
+            return ClubMatchPolicy.canStart(match, players, matchRosterPolicy.playersPerTeamByModality(match.getModalidad()))
+                    && ClubMatchPolicy.startersStillActive(players, teamMembers);
+        }
         return hasMinimumConfirmedPlayers(match);
     }
 

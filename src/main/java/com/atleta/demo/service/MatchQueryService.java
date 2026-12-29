@@ -148,7 +148,7 @@ public class MatchQueryService {
     }
 
     private void ensureCreatorParticipation(Match match, Team preferredTeam) {
-        if (match == null || match.getCreador() == null) {
+        if (match == null || match.getCreador() == null || ClubMatchPolicy.applies(match)) {
             return;
         }
 

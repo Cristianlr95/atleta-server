@@ -75,7 +75,8 @@ public class MatchPostMatchRatingService {
         List<PlayerPerformanceDto> performanceData = new ArrayList<>();
 
         for (MatchPlayer matchPlayer : matchPlayers) {
-            if (!Boolean.TRUE.equals(matchPlayer.getConfirmado())) {
+            if (!Boolean.TRUE.equals(matchPlayer.getConfirmado())
+                    || (ClubMatchPolicy.applies(match) && !Boolean.TRUE.equals(matchPlayer.getPlayed()))) {
                 logger.debug(
                         "Saltando jugador {} - no confirmo participacion",
                         matchPlayer.getPlayer().getAtletaUuid()

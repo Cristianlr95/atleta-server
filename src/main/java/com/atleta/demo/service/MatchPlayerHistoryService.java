@@ -80,7 +80,8 @@ public class MatchPlayerHistoryService {
 
         List<HistoryParticipant> eligiblePlayers = new ArrayList<>();
         for (MatchPlayer matchPlayer : players) {
-            if (!Boolean.TRUE.equals(matchPlayer.getConfirmado()) || matchPlayer.getPlayer() == null) {
+            if (!Boolean.TRUE.equals(matchPlayer.getConfirmado()) || matchPlayer.getPlayer() == null
+                    || (ClubMatchPolicy.applies(match) && !Boolean.TRUE.equals(matchPlayer.getPlayed()))) {
                 continue;
             }
 
