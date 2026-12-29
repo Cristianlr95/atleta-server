@@ -33,6 +33,18 @@ public interface TeamMemberRepository extends JpaRepository<TeamMember, Long> {
     @Query("SELECT tm FROM TeamMember tm LEFT JOIN FETCH tm.player WHERE tm.team = :team AND tm.activo = true ORDER BY tm.joinedAt ASC")
     List<TeamMember> findActiveRosterByTeam(@Param("team") Team team);
 
+    interface RosterAvatarRow {
+        Long getMemberId();
+        UUID getPlayerUuid();
+        String getPictureUrl();
+    }
+
+    /** Left join distinguishes a visible empty roster from an absent or archived team. */
+    @Query("SELECT tm.id AS memberId, p.atletaUuid AS playerUuid, a.pictureUrl AS pictureUrl FROM Team t " +
+           "LEFT JOIN t.members tm ON tm.activo = true LEFT JOIN tm.player p LEFT JOIN p.athlete a " +
+           "WHERE t.id = :teamId AND (t.archived = false OR t.archived IS NULL) ORDER BY tm.joinedAt ASC, tm.id ASC")
+    List<RosterAvatarRow> findVisibleRosterAvatars(@Param("teamId") Long teamId);
+
     /**
      * Busca todos los miembros (activos e inactivos) de un equipo
      * @param team Equipo

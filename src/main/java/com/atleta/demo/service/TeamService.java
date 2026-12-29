@@ -6,6 +6,7 @@ import com.atleta.demo.dto.response.PlayerProfileResponse;
 import com.atleta.demo.dto.response.TeamActiveMemberResponse;
 import com.atleta.demo.dto.response.TeamResponse;
 import com.atleta.demo.dto.response.TeamStatsResponse;
+import com.atleta.demo.dto.response.TeamRosterEnrichmentResponse;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.TeamMember;
@@ -39,6 +40,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -191,6 +193,44 @@ public class TeamService {
                     overallByPlayer.getOrDefault(playerId, BigDecimal.valueOf(65)), goalsByPlayer.get(playerId)));
         }
         return response;
+    }
+
+    public static final class RosterSnapshotChangedException extends RuntimeException {}
+
+    private record RosterAvatar(Long memberId, UUID playerId, String pictureUrl) {}
+
+    @Transactional(readOnly = true)
+    public Optional<TeamRosterEnrichmentResponse> getActiveMemberEnrichment(Long teamId) {
+        return readVisibleRoster(teamId).flatMap(snapshot -> enrichActiveRoster(teamId, snapshot));
+    }
+
+    private Optional<List<RosterAvatar>> readVisibleRoster(Long teamId) {
+        List<TeamMemberRepository.RosterAvatarRow> rows = teamMemberRepository.findVisibleRosterAvatars(teamId);
+        if (rows.isEmpty()) return Optional.empty();
+        return Optional.of(rows.stream().filter(row -> row.getMemberId() != null)
+                .map(row -> new RosterAvatar(row.getMemberId(), row.getPlayerUuid(), row.getPictureUrl())).toList());
+    }
+
+    private Optional<TeamRosterEnrichmentResponse> enrichActiveRoster(Long teamId, List<RosterAvatar> snapshot) {
+        Map<UUID, String> avatars = new LinkedHashMap<>();
+        snapshot.forEach(row -> avatars.putIfAbsent(row.playerId(), row.pictureUrl()));
+        Map<UUID, RatingService.RosterRating> ratings = ratingService.calculateRosterRatings(List.copyOf(avatars.keySet()));
+        // Recheck current visibility after the potentially longer ratings/history read, before returning any member data.
+        Optional<List<RosterAvatar>> current = readVisibleRoster(teamId);
+        if (current.isEmpty()) return Optional.empty();
+        if (!snapshot.equals(current.get())) throw new RosterSnapshotChangedException();
+        return Optional.of(new TeamRosterEnrichmentResponse(teamId, buildEnrichedMembers(avatars, ratings)));
+    }
+
+    private List<TeamRosterEnrichmentResponse.Member> buildEnrichedMembers(Map<UUID, String> avatars,
+                                                                          Map<UUID, RatingService.RosterRating> ratings) {
+        List<TeamRosterEnrichmentResponse.Member> members = new ArrayList<>();
+        avatars.forEach((id, pictureUrl) -> {
+            RatingService.RosterRating value = ratings.get(id);
+            members.add(new TeamRosterEnrichmentResponse.Member(id, pictureUrl, value.rating(), value.status(),
+                    value.status() == TeamRosterEnrichmentResponse.RatingStatus.UNAVAILABLE));
+        });
+        return members;
     }
 
     private Map<UUID, PlayerPositionRepository.PrimaryPositionRow> primaryPositionsByPlayer(List<UUID> distinctIds) {

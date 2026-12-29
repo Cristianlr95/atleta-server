@@ -363,6 +363,40 @@ class ApiContractSmokeTest {
     }
 
     @Test
+    void activeRosterEnrichmentHasAuthenticatedMinimalContractAndStableErrors() throws Exception {
+        var member = new com.atleta.demo.dto.response.TeamRosterEnrichmentResponse.Member(
+                OTHER_USER_ID, null, new com.atleta.demo.dto.response.TeamRosterEnrichmentResponse.Rating(
+                BigDecimal.ZERO, 0, Map.of(RoleType.ATAQUE, BigDecimal.ZERO)),
+                com.atleta.demo.dto.response.TeamRosterEnrichmentResponse.RatingStatus.RATED, false);
+        when(teamService.getActiveMemberEnrichment(77L)).thenReturn(Optional.of(
+                new com.atleta.demo.dto.response.TeamRosterEnrichmentResponse(77L, List.of(member))));
+        mockMvc.perform(get("/api/v1/teams/77/members/active/enrichment"))
+                .andExpect(status().isUnauthorized());
+        verify(teamService, never()).getActiveMemberEnrichment(77L);
+        mockMvc.perform(get("/api/v1/teams/77/members/active/enrichment").with(jwtFor(USER_ID)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.teamId").value(77))
+                .andExpect(jsonPath("$.members[0].playerUuid").value(OTHER_USER_ID.toString()))
+                .andExpect(jsonPath("$.members[0].rating.hybridOVR").value(0))
+                .andExpect(jsonPath("$.members[0].rating.totalMatchesPlayed").value(0))
+                .andExpect(jsonPath("$.members[0].rating.roleBreakdown.ATAQUE").value(0))
+                .andExpect(jsonPath("$.members[0].ratingStatus").value("rated"))
+                .andExpect(jsonPath("$.members[0].ratingUnavailable").value(false))
+                .andExpect(jsonPath("$.members[0].email").doesNotExist())
+                .andExpect(jsonPath("$.members[0].alias").doesNotExist());
+        when(teamService.getActiveMemberEnrichment(78L)).thenReturn(Optional.empty());
+        mockMvc.perform(get("/api/v1/teams/78/members/active/enrichment").with(jwtFor(USER_ID)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("TEAM_NOT_FOUND"))
+                .andExpect(jsonPath("$.members").doesNotExist());
+        when(teamService.getActiveMemberEnrichment(79L)).thenThrow(new TeamService.RosterSnapshotChangedException());
+        mockMvc.perform(get("/api/v1/teams/79/members/active/enrichment").with(jwtFor(USER_ID)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ROSTER_CHANGED"))
+                .andExpect(jsonPath("$.members").doesNotExist());
+    }
+
+    @Test
     void teamRoutesKeepFrontendContract() throws Exception {
         TeamResponse team = teamResponse(77L, "Atleta FC");
         TeamActiveMemberResponse member = new TeamActiveMemberResponse(

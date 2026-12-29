@@ -9,6 +9,8 @@ import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.PlayerPosition;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.PlayerRating;
+import com.atleta.demo.dto.response.TeamRosterEnrichmentResponse.Rating;
+import com.atleta.demo.dto.response.TeamRosterEnrichmentResponse.RatingStatus;
 import com.atleta.demo.entity.RatingHistory;
 import com.atleta.demo.enums.MatchResultType;
 import com.atleta.demo.enums.PriorityLevel;
@@ -1169,6 +1171,18 @@ public class RatingService {
     }
 
     private Map<UUID, BigDecimal> calculateHybridScoresFromRows(List<UUID> orderedIds, List<PlayerRating> sourceRatings) {
+        Map<UUID, List<PlayerRating>> ratingsByPlayer = groupRatingsByPlayer(sourceRatings);
+        Map<UUID, BigDecimal> result = new LinkedHashMap<>();
+        orderedIds.forEach(playerId -> {
+            List<PlayerRating> ratings = ratingsByPlayer.get(playerId);
+            if (ratings != null && !ratings.isEmpty()) {
+                result.put(playerId, calculateHybridOVRFromRatings(ratings));
+            }
+        });
+        return result;
+    }
+
+    private Map<UUID, List<PlayerRating>> groupRatingsByPlayer(List<PlayerRating> sourceRatings) {
         Map<UUID, List<PlayerRating>> ratingsByPlayer = new LinkedHashMap<>();
         for (PlayerRating rating : sourceRatings) {
             if (rating == null || rating.getPlayerProfile() == null || rating.getPlayerProfile().getAtletaUuid() == null) {
@@ -1179,14 +1193,37 @@ public class RatingService {
                     .add(rating);
         }
 
-        Map<UUID, BigDecimal> result = new LinkedHashMap<>();
-        orderedIds.forEach(playerId -> {
-            List<PlayerRating> ratings = ratingsByPlayer.get(playerId);
-            if (ratings != null && !ratings.isEmpty()) {
-                result.put(playerId, calculateHybridOVRFromRatings(ratings));
-            }
-        });
+        return ratingsByPlayer;
+    }
+
+    private static final int ROSTER_RATING_BATCH_SIZE = 250;
+
+    public record RosterRating(Rating rating, RatingStatus status) {}
+
+    @Transactional(readOnly = true)
+    public Map<UUID, RosterRating> calculateRosterRatings(List<UUID> playerIds) {
+        Map<UUID, RosterRating> result = new LinkedHashMap<>();
+        for (int start = 0; start < playerIds.size(); start += ROSTER_RATING_BATCH_SIZE) {
+            List<UUID> chunk = playerIds.subList(start, Math.min(start + ROSTER_RATING_BATCH_SIZE, playerIds.size()));
+            Map<UUID, List<PlayerRating>> grouped = groupRatingsByPlayer(playerRatingRepository.findOrderedByPlayerProfileIds(chunk));
+            Map<UUID, Long> counts = rankingGoalsService.countFinalizedMatchesBatch(List.copyOf(grouped.keySet()));
+            chunk.forEach(id -> result.put(id, createRosterRating(id, grouped.get(id), counts.getOrDefault(id, 0L))));
+        }
         return result;
+    }
+
+    private RosterRating createRosterRating(UUID id, List<PlayerRating> ratings, long matchCount) {
+        if (ratings == null || ratings.isEmpty()) {
+            return new RosterRating(null, RatingStatus.UNRATED);
+        }
+        try {
+            PlayerOverallStats stats = calculateOverallFromRatings(id, ratings);
+            Rating rating = new Rating(stats.getHybridOVR(), Math.toIntExact(matchCount), stats.getRoleBreakdown());
+            return new RosterRating(rating, RatingStatus.RATED);
+        } catch (ArithmeticException e) {
+            logger.warn("No se pudo calcular la calificacion completa del jugador {}", id, e);
+            return new RosterRating(null, RatingStatus.UNAVAILABLE);
+        }
     }
 
     /**
@@ -1373,8 +1410,12 @@ public class RatingService {
     public PlayerOverallStats calculateCompleteOverall(UUID playerProfileId) {
         logger.info("Calculando estadÃ­sticas completas de OVR para jugador {}", playerProfileId);
         
-        List<PlayerRating> sourceRatings = requireRatings(playerProfileId);
+        PlayerOverallStats stats = calculateOverallFromRatings(playerProfileId, requireRatings(playerProfileId));
+        stats.setTotalMatchesPlayed(Math.toIntExact(rankingGoalsService.countFinalizedMatches(playerProfileId)));
+        return stats;
+    }
 
+    private PlayerOverallStats calculateOverallFromRatings(UUID playerProfileId, List<PlayerRating> sourceRatings) {
         PlayerOverallStats stats = new PlayerOverallStats();
         stats.setPlayerProfileId(playerProfileId);
         // The existing breakdown overwrites duplicate roles in repository order.
@@ -1407,7 +1448,6 @@ public class RatingService {
         
         // EstadÃ­sticas generales
         stats.setTotalRatings(ratings.size());
-        stats.setTotalMatchesPlayed(Math.toIntExact(rankingGoalsService.countFinalizedMatches(playerProfileId)));
         
         logger.info("EstadÃ­sticas completas calculadas para jugador {}: OVR={}, ClasificaciÃ³n={}", 
                    playerProfileId, hybridOVR, stats.getClassification());

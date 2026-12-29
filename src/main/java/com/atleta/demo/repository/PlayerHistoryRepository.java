@@ -49,6 +49,16 @@ public interface PlayerHistoryRepository extends JpaRepository<PlayerHistory, Lo
             + "WHERE ph.player.atletaUuid = :playerId AND ph.match.estado = 'FINALIZADO'")
     long countFinalizedMatches(@Param("playerId") UUID playerId);
 
+    interface FinalizedMatchCount {
+        UUID getPlayerUuid();
+        long getMatchCount();
+    }
+
+    @Query("SELECT ph.player.atletaUuid AS playerUuid, COUNT(DISTINCT ph.match.id) AS matchCount FROM PlayerHistory ph " +
+            "WHERE ph.player.atletaUuid IN :playerIds AND ph.match.estado = 'FINALIZADO' GROUP BY ph.player.atletaUuid")
+    List<FinalizedMatchCount> countFinalizedMatchesByPlayer(@Param("playerIds") List<UUID> playerIds);
+
+
     /** Career counters share the same finalized-history source as profile and ranking. */
     interface FinalizedCareerTotals {
         long getGoals();

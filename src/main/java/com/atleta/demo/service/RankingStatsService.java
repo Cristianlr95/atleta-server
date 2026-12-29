@@ -68,6 +68,17 @@ public class RankingStatsService {
     }
 
     @Transactional(readOnly = true)
+    public Map<UUID, Long> countFinalizedMatchesBatch(List<UUID> playerIds) {
+        if (playerIds.isEmpty()) return Map.of();
+        Map<UUID, Long> counts = new HashMap<>();
+        for (var row : history.countFinalizedMatchesByPlayer(playerIds)) {
+            counts.put(row.getPlayerUuid(), row.getMatchCount());
+        }
+        return counts;
+    }
+
+
+    @Transactional(readOnly = true)
     public Map<UUID, Goals> calculate(List<UUID> playerIds, Long teamId, RoleType role) {
         if (playerIds.isEmpty()) return Map.of();
         Map<UUID, Accumulator> totals = new HashMap<>();

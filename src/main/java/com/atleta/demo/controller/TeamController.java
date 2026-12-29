@@ -126,6 +126,20 @@ public class TeamController {
         }
     }
 
+    @GetMapping("/{teamId}/members/active/enrichment")
+    @Operation(summary = "Enriquecer plantel activo con avatar y calificacion real")
+    public ResponseEntity<?> getActiveMemberEnrichment(@PathVariable("teamId") Long teamId) {
+        try {
+            return teamService.getActiveMemberEnrichment(teamId)
+                    .<ResponseEntity<?>>map(ResponseEntity::ok)
+                    .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                            .body(Map.of("errorCode", "TEAM_NOT_FOUND", "message", "Equipo no encontrado")));
+        } catch (TeamService.RosterSnapshotChangedException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("errorCode", "ROSTER_CHANGED", "message", "El plantel cambió; vuelve a cargar"));
+        }
+    }
+
     @PostMapping
     @Operation(summary = "Crear nuevo equipo",
             description = "Crea un nuevo equipo con creador responsable, nombre unico y estadisticas inicializadas en cero")
