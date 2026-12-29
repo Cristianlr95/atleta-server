@@ -75,55 +75,10 @@ public class MatchPostMatchRatingService {
         List<PlayerPerformanceDto> performanceData = new ArrayList<>();
 
         for (MatchPlayer matchPlayer : matchPlayers) {
-            if (!Boolean.TRUE.equals(matchPlayer.getConfirmado())
-                    || (ClubMatchPolicy.applies(match) && !Boolean.TRUE.equals(matchPlayer.getPlayed()))) {
-                logger.debug(
-                        "Saltando jugador {} - no confirmo participacion",
-                        matchPlayer.getPlayer().getAtletaUuid()
-                );
+            PlayerPerformanceDto performance = preparePerformance(match, matchPlayer, matchEvents, matchTeams,
+                    internalMatch, matchResult);
+            if (performance == null) {
                 continue;
-            }
-
-            if (internalMatch && matchPlayer.getTeamSide() == null) {
-                throw new IllegalStateException("Jugador confirmado sin lado identificable en partido interno");
-            }
-
-            MatchResultType playerResult = matchResult;
-            if (!internalMatch) {
-                Team playerTeam = matchPlayer.getTeam();
-                MatchTeam assignedTeam = matchTeams.stream()
-                        .filter(team -> playerTeam != null && playerTeam.getId() != null
-                                && team.getTeam() != null && playerTeam.getId().equals(team.getTeam().getId()))
-                        .findFirst().orElse(null);
-                if (assignedTeam == null) {
-                    if (match.isRotativeGoalkeeper()) {
-                        throw new IllegalStateException("Jugador confirmado sin equipo valido para arquero rotativo");
-                    }
-                    logger.warn("Se omite rating de jugador {} en partido {}: equipo no asociado al partido",
-                            matchPlayer.getPlayer().getAtletaUuid(), match.getId());
-                    continue;
-                }
-                MatchTeamSide assignedSide = Boolean.TRUE.equals(assignedTeam.getEsLocal())
-                        ? MatchTeamSide.LOCAL : Boolean.FALSE.equals(assignedTeam.getEsLocal())
-                        ? MatchTeamSide.VISITA : null;
-                if (assignedSide == null || (matchPlayer.getTeamSide() != null
-                        && matchPlayer.getTeamSide() != assignedSide)) {
-                    throw new IllegalStateException("Lado del jugador incompatible con su equipo en el partido");
-                }
-                if (assignedSide == MatchTeamSide.VISITA) {
-                    playerResult = matchResult == MatchResultType.GANADO ? MatchResultType.PERDIDO
-                            : matchResult == MatchResultType.PERDIDO ? MatchResultType.GANADO : MatchResultType.EMPATE;
-                }
-            }
-
-            PlayerPerformanceDto performance = collectPlayerPerformance(matchPlayer, matchEvents, playerResult, matchTeams, ClubMatchPolicy.applies(match));
-            if (internalMatch) {
-                boolean visiting = matchPlayer.getTeamSide() == MatchTeamSide.VISITA;
-                performance.setMatchResult(visiting
-                        ? resultForScore(match.getFinalScoreAway(), match.getFinalScoreLocal()) : matchResult);
-                if (performance.getGoalsConceded() != null) {
-                    performance.setGoalsConceded(visiting ? match.getFinalScoreLocal() : match.getFinalScoreAway());
-                }
             }
             performanceData.add(performance);
 
@@ -140,6 +95,10 @@ public class MatchPostMatchRatingService {
             throw new IllegalStateException("Se requieren jugadores confirmados para calcular arquero rotativo");
         }
 
+        persistRatings(match, performanceData);
+    }
+
+    private void persistRatings(Match match, List<PlayerPerformanceDto> performanceData) {
         if (!performanceData.isEmpty()) {
             ratingService.updatePlayerRatings(match.getId(), performanceData);
             if (match.isRotativeGoalkeeper()) {
@@ -150,6 +109,75 @@ public class MatchPostMatchRatingService {
                     performanceData.size(),
                     match.getId()
             );
+        }
+    }
+
+    private PlayerPerformanceDto preparePerformance(Match match, MatchPlayer matchPlayer,
+                                                    List<MatchEvent> matchEvents, List<MatchTeam> matchTeams,
+                                                    boolean internalMatch, MatchResultType matchResult) {
+        if (!Boolean.TRUE.equals(matchPlayer.getConfirmado())
+                || (ClubMatchPolicy.applies(match) && !Boolean.TRUE.equals(matchPlayer.getPlayed()))) {
+            logger.debug("Saltando jugador {} - no confirmo participacion", matchPlayer.getPlayer().getAtletaUuid());
+            return null;
+        }
+        if (internalMatch && matchPlayer.getTeamSide() == null) {
+            throw new IllegalStateException("Jugador confirmado sin lado identificable en partido interno");
+        }
+        MatchResultType playerResult = internalMatch ? matchResult
+                : resolveFriendlyPlayerResult(match, matchPlayer, matchTeams, matchResult);
+        if (playerResult == null) {
+            return null;
+        }
+        PlayerPerformanceDto performance = collectPlayerPerformance(matchPlayer, matchEvents, playerResult,
+                matchTeams, ClubMatchPolicy.applies(match));
+        if (internalMatch) {
+            applyInternalResult(match, matchPlayer, matchResult, performance);
+        }
+        return performance;
+    }
+
+    private MatchResultType resolveFriendlyPlayerResult(Match match, MatchPlayer matchPlayer,
+                                                       List<MatchTeam> matchTeams, MatchResultType matchResult) {
+        Team playerTeam = matchPlayer.getTeam();
+        MatchTeam assignedTeam = matchTeams.stream()
+                .filter(team -> playerTeam != null && playerTeam.getId() != null
+                        && team.getTeam() != null && playerTeam.getId().equals(team.getTeam().getId()))
+                .findFirst().orElse(null);
+        if (assignedTeam == null) {
+            if (match.isRotativeGoalkeeper()) {
+                throw new IllegalStateException("Jugador confirmado sin equipo valido para arquero rotativo");
+            }
+            logger.warn("Se omite rating de jugador {} en partido {}: equipo no asociado al partido",
+                    matchPlayer.getPlayer().getAtletaUuid(), match.getId());
+            return null;
+        }
+        MatchTeamSide assignedSide = validateAssignedSide(matchPlayer, assignedTeam);
+        return assignedSide == MatchTeamSide.VISITA ? reverseResult(matchResult) : matchResult;
+    }
+
+    private MatchTeamSide validateAssignedSide(MatchPlayer matchPlayer, MatchTeam assignedTeam) {
+        MatchTeamSide assignedSide = Boolean.TRUE.equals(assignedTeam.getEsLocal())
+                ? MatchTeamSide.LOCAL : Boolean.FALSE.equals(assignedTeam.getEsLocal())
+                ? MatchTeamSide.VISITA : null;
+        if (assignedSide == null || (matchPlayer.getTeamSide() != null
+                && matchPlayer.getTeamSide() != assignedSide)) {
+            throw new IllegalStateException("Lado del jugador incompatible con su equipo en el partido");
+        }
+        return assignedSide;
+    }
+
+    private MatchResultType reverseResult(MatchResultType matchResult) {
+        return matchResult == MatchResultType.GANADO ? MatchResultType.PERDIDO
+                : matchResult == MatchResultType.PERDIDO ? MatchResultType.GANADO : MatchResultType.EMPATE;
+    }
+
+    private void applyInternalResult(Match match, MatchPlayer matchPlayer, MatchResultType matchResult,
+                                     PlayerPerformanceDto performance) {
+        boolean visiting = matchPlayer.getTeamSide() == MatchTeamSide.VISITA;
+        performance.setMatchResult(visiting ? resultForScore(match.getFinalScoreAway(), match.getFinalScoreLocal())
+                : matchResult);
+        if (performance.getGoalsConceded() != null) {
+            performance.setGoalsConceded(visiting ? match.getFinalScoreLocal() : match.getFinalScoreAway());
         }
     }
 

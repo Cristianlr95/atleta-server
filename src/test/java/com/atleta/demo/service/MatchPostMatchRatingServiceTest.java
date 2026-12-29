@@ -9,6 +9,7 @@ import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Position;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.enums.EventType;
+import com.atleta.demo.enums.ClubChallengeStatus;
 import com.atleta.demo.enums.MatchResultType;
 import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.enums.MatchTeamSide;
@@ -20,6 +21,7 @@ import com.atleta.demo.repository.MatchPlayerRepository;
 import com.atleta.demo.repository.MatchTeamRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -41,6 +43,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class MatchPostMatchRatingServiceTest {
 
     @Mock
@@ -279,6 +282,97 @@ class MatchPostMatchRatingServiceTest {
         assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
         verify(ratingService, never()).updatePlayerRatings(any(), any());
         verify(ratingService, never()).updateConfirmedRotativeGoalkeeperRatings(any(), any());
+    }
+
+    @Test
+    void clubChallengeRatesOnlyActualPlayersAndNeverInventsAnMvp() {
+        Match match = match(50L);
+        match.setClubChallengeStatus(ClubChallengeStatus.ACCEPTED);
+        Team home = team(1L);
+        Team away = team(2L);
+        PlayerProfile scorer = player();
+        PlayerProfile substitute = player();
+        MatchPlayer played = matchPlayer(match, home, scorer, position("Delantero"), true);
+        played.setPlayed(true);
+        MatchPlayer playedSub = matchPlayer(match, away, substitute, position("Defensa"), true);
+        playedSub.setPlayed(true);
+        playedSub.setStarter(false);
+        MatchPlayer unused = matchPlayer(match, home, player(), position("Arquero"), true);
+        unused.setPlayed(false);
+        MatchPlayer unknown = matchPlayer(match, away, player(), position("Delantero"), true);
+        MatchPlayer absent = matchPlayer(match, home, player(), position("Defensa"), false);
+        absent.setPlayed(true);
+        MatchEvent pending = goal(match, home, scorer, substitute);
+        pending.setConfirmedByAway(false);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(matchTeam(match, home, true, 1), matchTeam(match, away, false, 0)));
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(played, unused, playedSub, unknown, absent));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of(goal(match, home, scorer, substitute), pending));
+        service.updatePlayerRatingsAfterMatch(match);
+        ArgumentCaptor<List<PlayerPerformanceDto>> captor = ArgumentCaptor.forClass(List.class);
+        verify(ratingService).updatePlayerRatings(eq(50L), captor.capture());
+        List<PlayerPerformanceDto> actual = captor.getValue();
+        assertEquals(List.of(scorer.getAtletaUuid(), substitute.getAtletaUuid()), actual.stream().map(PlayerPerformanceDto::getPlayerProfileId).toList());
+        assertEquals(1, actual.get(0).getGoalsScored());
+        assertEquals(1, actual.get(1).getAssistsMade());
+        assertEquals(false, actual.get(0).getWasMvp());
+        assertEquals(false, actual.get(1).getWasMvp());
+        assertEquals(MatchResultType.PERDIDO, actual.get(1).getMatchResult());
+        assertEquals(1, actual.get(1).getGoalsConceded());
+    }
+
+    @Test
+    void emptyNonRotativeMatchDoesNotReadEventsOrUpdateRatings() {
+        Match match = match(51L);
+        match.setMatchType(MatchType.INTERNAL);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of());
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of());
+        service.updatePlayerRatingsAfterMatch(match);
+        verify(matchEventRepository, never()).findByMatchOrderByCreatedAt(any());
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
+    }
+
+    @Test
+    void rotativeMatchRejectsEmptyEligiblePlayersWithoutAnyWrites() {
+        Match match = match(52L);
+        match.setMatchType(MatchType.INTERNAL);
+        match.setRotativeGoalkeeper(true);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of());
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(matchPlayer(match, team(1L), player(), position("Arquero"), false)));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
+        assertEquals("Se requieren jugadores confirmados para calcular arquero rotativo", error.getMessage());
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
+        verify(ratingService, never()).updateConfirmedRotativeGoalkeeperRatings(any(), any());
+    }
+
+    @Test
+    void rotativeFriendlyMatchRejectsUnassociatedPlayerBeforeAnyWrites() {
+        Match match = match(53L);
+        match.setRotativeGoalkeeper(true);
+        Team home = team(1L);
+        Team away = team(2L);
+        MatchPlayer valid = matchPlayer(match, home, player(), position("Arquero"), true);
+        MatchPlayer invalid = matchPlayer(match, team(3L), player(), position("Defensa"), true);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of(matchTeam(match, home, true, 0), matchTeam(match, away, false, 0)));
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of(valid, invalid));
+        when(matchEventRepository.findByMatchOrderByCreatedAt(match)).thenReturn(List.of());
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
+        assertEquals("Jugador confirmado sin equipo valido para arquero rotativo", error.getMessage());
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
+        verify(ratingService, never()).updateConfirmedRotativeGoalkeeperRatings(any(), any());
+    }
+
+    @Test
+    void emptyRotativeMatchFailsBeforeReadingEvents() {
+        Match match = match(54L);
+        match.setMatchType(MatchType.INTERNAL);
+        match.setRotativeGoalkeeper(true);
+        when(matchTeamRepository.findByMatch(match)).thenReturn(List.of());
+        when(matchPlayerRepository.findByMatch(match)).thenReturn(List.of());
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> service.updatePlayerRatingsAfterMatch(match));
+        assertEquals("Se requieren jugadores confirmados para calcular arquero rotativo", error.getMessage());
+        verify(matchEventRepository, never()).findByMatchOrderByCreatedAt(any());
+        verify(ratingService, never()).updatePlayerRatings(any(), any());
     }
 
     private Match match(Long id) {
