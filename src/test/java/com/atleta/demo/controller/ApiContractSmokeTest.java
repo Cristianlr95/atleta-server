@@ -819,7 +819,8 @@ class ApiContractSmokeTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.playerProfileId").value(USER_ID.toString()))
                 .andExpect(jsonPath("$.alias").value("Demo10"))
-                .andExpect(jsonPath("$.hybridOVR").value(72));
+                .andExpect(jsonPath("$.hybridOVR").value(72))
+                .andExpect(jsonPath("$.roleBreakdown.ATAQUE").value(72));
 
         mockMvc.perform(get("/api/v1/ratings/leaderboard")
                         .with(jwtFor(USER_ID))
@@ -967,6 +968,7 @@ class ApiContractSmokeTest {
         stats.setConsistencyScore(BigDecimal.valueOf(0.8));
         stats.setBestRole(RoleType.ATAQUE);
         stats.setBestRoleRating(BigDecimal.valueOf(72));
+        stats.setRoleBreakdown(java.util.Map.of(RoleType.ATAQUE, BigDecimal.valueOf(72)));
         stats.setTotalRatings(1);
         stats.setTotalMatchesPlayed(5);
         return stats;

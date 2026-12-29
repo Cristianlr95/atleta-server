@@ -3,6 +3,8 @@ package com.atleta.demo.repository;
 import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.Match;
 import com.atleta.demo.entity.Team;
+import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -32,6 +34,24 @@ public interface MatchTeamRepository extends JpaRepository<MatchTeam, Long> {
      * @return Lista de participaciones del equipo en partidos
      */
     List<MatchTeam> findByTeam(Team team);
+
+    interface ExternalScoreRow {
+        Integer getGoalsFor();
+        Integer getGoalsAgainst();
+    }
+
+    /** Only two distinct registered teams in a finalized non-internal match. */
+    @Query("""
+            SELECT own.goles AS goalsFor, rival.goles AS goalsAgainst
+            FROM MatchTeam own, MatchTeam rival
+            WHERE own.team = :team AND rival.match = own.match AND rival.team <> own.team
+            AND own.match.estado = :finished
+            AND (own.match.matchType IS NULL OR own.match.matchType <> :internal)
+            AND (SELECT COUNT(side) FROM MatchTeam side WHERE side.match = own.match) = 2
+            """)
+    List<ExternalScoreRow> findExternalScoreRows(@Param("team") Team team,
+                                                 @Param("finished") MatchStatus finished,
+                                                 @Param("internal") MatchType internal);
 
     boolean existsByTeam(Team team);
 

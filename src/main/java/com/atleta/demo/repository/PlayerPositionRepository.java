@@ -93,6 +93,19 @@ public interface PlayerPositionRepository extends JpaRepository<PlayerPosition, 
     @Query("SELECT pp FROM PlayerPosition pp WHERE pp.player = :player AND pp.prioridad = 1")
     Optional<PlayerPosition> findPrimaryPositionByPlayer(@Param("player") PlayerProfile player);
 
+    interface PrimaryPositionRow {
+        UUID getPlayerUuid();
+        Long getPositionId();
+        String getPositionName();
+    }
+
+    @Query("""
+            SELECT pp.player.atletaUuid AS playerUuid, position.id AS positionId, position.nombre AS positionName
+            FROM PlayerPosition pp LEFT JOIN pp.position position
+            WHERE pp.player.atletaUuid IN :playerIds AND pp.prioridad = 1
+            """)
+    List<PrimaryPositionRow> findPrimaryPositionRows(@Param("playerIds") List<UUID> playerIds);
+
     /**
      * Busca jugadores que tienen una posición como principal (prioridad 1)
      * @param position Posición a buscar

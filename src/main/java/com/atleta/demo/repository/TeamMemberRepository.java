@@ -30,6 +30,9 @@ public interface TeamMemberRepository extends JpaRepository<TeamMember, Long> {
     @Query("SELECT tm FROM TeamMember tm WHERE tm.team = :team AND tm.activo = true ORDER BY tm.joinedAt ASC")
     List<TeamMember> findActiveByTeam(@Param("team") Team team);
 
+    @Query("SELECT tm FROM TeamMember tm LEFT JOIN FETCH tm.player WHERE tm.team = :team AND tm.activo = true ORDER BY tm.joinedAt ASC")
+    List<TeamMember> findActiveRosterByTeam(@Param("team") Team team);
+
     /**
      * Busca todos los miembros (activos e inactivos) de un equipo
      * @param team Equipo

@@ -9,6 +9,7 @@ import com.atleta.demo.enums.PlayerRole;
 import com.atleta.demo.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.*;
  * Valida la lógica de negocio para gestión de equipos, membresías y estadísticas.
  */
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class TeamServiceTest {
 
     @Mock
@@ -178,8 +180,8 @@ class TeamServiceTest {
     void getActiveMembersByTeamReturnsAggregatedOvrWithoutPerPlayerRatingCalls() {
         TeamMember member = new TeamMember(sampleTeam, samplePlayer, com.atleta.demo.enums.PlayerRole.JUGADOR);
         when(teamRepository.findById(sampleTeam.getId())).thenReturn(Optional.of(sampleTeam));
-        when(teamMemberRepository.findActiveByTeam(sampleTeam)).thenReturn(List.of(member));
-        when(playerPositionRepository.findPrimaryPositionByPlayer(samplePlayer)).thenReturn(Optional.empty());
+        when(teamMemberRepository.findActiveRosterByTeam(sampleTeam)).thenReturn(List.of(member));
+        when(playerPositionRepository.findPrimaryPositionRows(List.of(samplePlayer.getAtletaUuid()))).thenReturn(List.of());
         when(ratingService.calculateHybridOVRBatch(List.of(samplePlayer.getAtletaUuid())))
                 .thenReturn(Map.of(samplePlayer.getAtletaUuid(), BigDecimal.valueOf(78.25)));
         var goals = mock(PlayerHistoryRepository.GoalTotals.class);
@@ -210,14 +212,14 @@ class TeamServiceTest {
     @Test
     void memberWithoutHistoryKeepsMissingGoalsAndEmptyTeamSkipsAggregation() {
         when(teamRepository.findById(1L)).thenReturn(Optional.of(sampleTeam));
-        when(teamMemberRepository.findActiveByTeam(sampleTeam)).thenReturn(List.of(new TeamMember(sampleTeam, samplePlayer, com.atleta.demo.enums.PlayerRole.JUGADOR)));
+        when(teamMemberRepository.findActiveRosterByTeam(sampleTeam)).thenReturn(List.of(new TeamMember(sampleTeam, samplePlayer, com.atleta.demo.enums.PlayerRole.JUGADOR)));
         when(ratingService.calculateHybridOVRBatch(any())).thenReturn(Map.of());
         var member = teamService.getActiveMembersByTeam(1L).getFirst();
         assertNull(member.getTeamGoals());
         assertNull(member.getTotalGoals());
         assertNull(member.getTeamMatches());
         clearInvocations(playerHistoryRepository);
-        when(teamMemberRepository.findActiveByTeam(sampleTeam)).thenReturn(List.of());
+        when(teamMemberRepository.findActiveRosterByTeam(sampleTeam)).thenReturn(List.of());
         assertTrue(teamService.getActiveMembersByTeam(1L).isEmpty());
         verifyNoInteractions(playerHistoryRepository);
     }

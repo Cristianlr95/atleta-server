@@ -6,7 +6,6 @@ import com.atleta.demo.dto.response.PlayerProfileResponse;
 import com.atleta.demo.dto.response.TeamActiveMemberResponse;
 import com.atleta.demo.dto.response.TeamResponse;
 import com.atleta.demo.dto.response.TeamStatsResponse;
-import com.atleta.demo.entity.PlayerPosition;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.TeamMember;
@@ -26,6 +25,7 @@ import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.IncorrectResultSizeDataAccessException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +45,7 @@ import java.util.UUID;
 @Transactional
 public class TeamService {
     private static final Logger logger = LoggerFactory.getLogger(TeamService.class);
+    private static final int PRIMARY_POSITION_BATCH_SIZE = 500;
     private static final Path TEAM_LOGOS_DIR = Path.of("uploads", "team-logos");
 
     private final TeamRepository teamRepository;
@@ -170,48 +171,65 @@ public class TeamService {
             throw new IllegalArgumentException("Equipo no encontrado: " + teamId);
         }
 
-        List<TeamMember> activeMembers = teamMemberRepository.findActiveByTeam(team);
+        List<TeamMember> activeMembers = teamMemberRepository.findActiveRosterByTeam(team);
         if (activeMembers.isEmpty()) {
             return List.of();
         }
+        List<UUID> memberIds = activeMembers.stream().map(member -> member.getPlayer().getAtletaUuid()).toList();
+        List<UUID> distinctIds = memberIds.stream().distinct().toList();
         Map<UUID, PlayerHistoryRepository.GoalTotals> goalsByPlayer = new LinkedHashMap<>();
-        for (var totals : playerHistoryRepository.summarizeGoals(
-                activeMembers.stream().map(member -> member.getPlayer().getAtletaUuid()).distinct().toList(), teamId)) {
+        for (var totals : playerHistoryRepository.summarizeGoals(distinctIds, teamId)) {
             goalsByPlayer.put(totals.getPlayerUuid(), totals);
         }
+        Map<UUID, BigDecimal> overallByPlayer = ratingService.calculateHybridOVRBatch(memberIds);
+        var primaryByPlayer = primaryPositionsByPlayer(distinctIds);
+
         List<TeamActiveMemberResponse> response = new ArrayList<>();
-        Map<UUID, BigDecimal> overallByPlayer = ratingService.calculateHybridOVRBatch(
-                activeMembers.stream()
-                        .map(member -> member.getPlayer().getAtletaUuid())
-                        .toList()
-        );
-
         for (TeamMember member : activeMembers) {
-            PlayerPosition primaryPosition = playerPositionRepository
-                    .findPrimaryPositionByPlayer(member.getPlayer())
-                    .orElse(null);
-
-            TeamActiveMemberResponse item = new TeamActiveMemberResponse(
-                    member.getPlayer().getAtletaUuid(),
-                    member.getPlayer().getAlias(),
-                    member.getRol(),
-                    primaryPosition != null && primaryPosition.getPosition() != null ? primaryPosition.getPosition().getId() : null,
-                    primaryPosition != null && primaryPosition.getPosition() != null ? primaryPosition.getPosition().getNombre() : null,
-                    overallByPlayer.getOrDefault(member.getPlayer().getAtletaUuid(), BigDecimal.valueOf(65))
-            );
-            item.setEsDt(member.isDT());
-            var goals = goalsByPlayer.get(member.getPlayer().getAtletaUuid());
-            if (goals != null) {
-                item.setTeamMatches(goals.getTeamMatches() > 0 ? goals.getTeamMatches() : null);
-                item.setTotalGoals(goals.getTotalGoals());
-                item.setTotalAssists(goals.getTotalAssists());
-                item.setTeamAssists(goals.getTeamMatches() > 0 ? goals.getTeamAssists() : null);
-                item.setTeamGoals(goals.getTeamMatches() > 0 ? goals.getTeamGoals() : null);
-            }
-            response.add(item);
+            UUID playerId = member.getPlayer().getAtletaUuid();
+            response.add(activeMemberResponse(member, primaryByPlayer.get(playerId),
+                    overallByPlayer.getOrDefault(playerId, BigDecimal.valueOf(65)), goalsByPlayer.get(playerId)));
         }
-
         return response;
+    }
+
+    private Map<UUID, PlayerPositionRepository.PrimaryPositionRow> primaryPositionsByPlayer(List<UUID> distinctIds) {
+        Map<UUID, PlayerPositionRepository.PrimaryPositionRow> result = new LinkedHashMap<>();
+        for (int start = 0; start < distinctIds.size(); start += PRIMARY_POSITION_BATCH_SIZE) {
+            int end = Math.min(start + PRIMARY_POSITION_BATCH_SIZE, distinctIds.size());
+            for (var position : playerPositionRepository.findPrimaryPositionRows(distinctIds.subList(start, end))) {
+                if (result.putIfAbsent(position.getPlayerUuid(), position) != null) {
+                    // Preserve the original Optional single-result contract for inconsistent legacy rows.
+                    throw new IncorrectResultSizeDataAccessException(1);
+                }
+            }
+        }
+        return result;
+    }
+
+    private TeamActiveMemberResponse activeMemberResponse(TeamMember member,
+                                                           PlayerPositionRepository.PrimaryPositionRow primary,
+                                                           BigDecimal overall,
+                                                           PlayerHistoryRepository.GoalTotals goals) {
+        TeamActiveMemberResponse response = new TeamActiveMemberResponse(
+                member.getPlayer().getAtletaUuid(), member.getPlayer().getAlias(), member.getRol(),
+                primary != null ? primary.getPositionId() : null,
+                primary != null ? primary.getPositionName() : null, overall);
+        response.setEsDt(member.isDT());
+        applyMemberHistory(response, goals);
+        return response;
+    }
+
+    private void applyMemberHistory(TeamActiveMemberResponse response, PlayerHistoryRepository.GoalTotals goals) {
+        if (goals == null) {
+            return;
+        }
+        boolean hasTeamHistory = goals.getTeamMatches() > 0;
+        response.setTeamMatches(hasTeamHistory ? goals.getTeamMatches() : null);
+        response.setTotalGoals(goals.getTotalGoals());
+        response.setTotalAssists(goals.getTotalAssists());
+        response.setTeamAssists(hasTeamHistory ? goals.getTeamAssists() : null);
+        response.setTeamGoals(hasTeamHistory ? goals.getTeamGoals() : null);
     }
 
     public String storeTeamLogo(MultipartFile file) {

@@ -38,9 +38,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -540,9 +538,6 @@ public class RatingController {
             // Calcular estadÃ­sticas completas
             RatingService.PlayerOverallStats stats = ratingService.calculateCompleteOverall(playerProfileId);
             
-            // Obtener todas las calificaciones para el desglose
-            List<PlayerRating> ratings = ratingService.getPlayerRatings(playerProfileId);
-            
             // Obtener perfil del jugador para el alias
             PlayerProfile playerProfile = playerProfileRepository.findById(playerProfileId)
                     .orElseThrow(() -> new PlayerNotFoundException("Jugador no encontrado", playerProfileId.toString()));
@@ -562,13 +557,9 @@ public class RatingController {
             response.setTotalRatings(stats.getTotalRatings());
             response.setTotalMatchesPlayed(stats.getTotalMatchesPlayed());
             
-            // Agregar desglose por rol
-            Map<RoleType, BigDecimal> roleBreakdown = new HashMap<>();
-            for (PlayerRating rating : ratings) {
-                roleBreakdown.put(rating.getRoleType(), rating.getCurrentRating());
-            }
-            response.setRoleBreakdown(roleBreakdown);
-            
+            // The breakdown is computed from the same rating snapshot as all OVR metrics.
+            response.setRoleBreakdown(stats.getRoleBreakdown());
+
             logger.info("OVR completo calculado para jugador {}: HÃ­brido={}, ClasificaciÃ³n={}", 
                        playerProfileId, stats.getHybridOVR(), stats.getClassification());
             

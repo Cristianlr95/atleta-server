@@ -17,6 +17,7 @@ import com.atleta.demo.repository.PlayerRatingRepository;
 import com.atleta.demo.repository.RatingHistoryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
@@ -41,6 +42,7 @@ import static org.mockito.Mockito.when;
  * Verifica la funcionalidad basica del servicio de calificaciones.
  */
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class RatingServiceTest {
 
     @Mock
@@ -200,7 +202,6 @@ class RatingServiceTest {
         var second = rankingRating(missing, RoleType.ATAQUE, 70, 9);
         var ids = List.of(player.getAtletaUuid(), missing.getAtletaUuid());
         when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(List.of(first, second));
-        when(playerRatingRepository.findByPlayerProfileIds(ids)).thenReturn(List.of(first, second));
         when(rankingGoalsService.calculate(ids, null, null)).thenReturn(Map.of(player.getAtletaUuid(),
                 new RankingStatsService.Goals(4L, null, 1L, null, List.of(), null, 3L, 1L, 1L, 1L)));
         var rows = ratingService.getLeaderboard(null, 10);
@@ -223,9 +224,7 @@ class RatingServiceTest {
         var bOther = rankingRating(beta, RoleType.DEFENSA, 80, 0);
         var bThird = rankingRating(beta, RoleType.ARQUERO, 80, 0);
         var ids = List.of(alpha.getAtletaUuid(), beta.getAtletaUuid());
-        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(List.of(aHigh, bHigh));
-        when(playerRatingRepository.findByPlayerProfileIds(ids))
-                .thenReturn(List.of(aHigh, aLow, aOther, bHigh, bOther, bThird));
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(List.of(aHigh, aLow, aOther, bHigh, bOther, bThird));
 
         var limited = ratingService.getLeaderboard(null, 1);
         assertEquals(1, limited.size());
@@ -237,7 +236,7 @@ class RatingServiceTest {
         assertEquals(List.of(beta.getAtletaUuid(), alpha.getAtletaUuid()),
                 all.stream().map(row -> row.getPlayerProfileId()).toList());
         assertEquals(new BigDecimal("70.00"), all.get(1).getScore());
-        verify(playerRatingRepository, org.mockito.Mockito.times(2)).findByPlayerProfileIds(ids);
+        verify(playerRatingRepository, org.mockito.Mockito.never()).findByPlayerProfileIds(any());
     }
 
     @Test
@@ -251,8 +250,6 @@ class RatingServiceTest {
         var ar2 = rankingRating(a, RoleType.DEFENSA, 80, 1);
         var active = List.of(zr, br, ar2, ar);
         when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(active);
-        when(playerRatingRepository.findByPlayerProfileIds(List.of(z.getAtletaUuid(), b.getAtletaUuid(), a.getAtletaUuid())))
-                .thenReturn(active);
         var rows = ratingService.getLeaderboard(null, 10);
         assertEquals(List.of(a.getAtletaUuid(), b.getAtletaUuid(), z.getAtletaUuid()),
                 rows.stream().map(row -> row.getPlayerProfileId()).toList());
@@ -290,7 +287,6 @@ class RatingServiceTest {
         var ratings = players.stream().map(p -> rankingRating(p, RoleType.ATAQUE, 80, 1)).toList();
         var ids = players.stream().map(PlayerProfile::getAtletaUuid).toList();
         when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(ratings);
-        when(playerRatingRepository.findByPlayerProfileIds(ids)).thenReturn(ratings);
         var snapshot = ratingService.getLeaderboardSnapshot(null, null, ids.get(54));
         assertEquals(50, snapshot.entries().size());
         assertEquals(55, snapshot.position().rank());
@@ -312,6 +308,82 @@ class RatingServiceTest {
         PlayerRating rating = new PlayerRating(player, role, PriorityLevel.PRINCIPAL, BigDecimal.valueOf(score));
         rating.setMatchesPlayed(matches);
         return rating;
+    }
+
+    @Test
+    void overallEndpointPreservesOriginalRoleBreakdownAndUsesOneRatingSnapshot() {
+        var player = rankingPlayer("11111111-1111-1111-1111-111111111111", "Snapshot");
+        UUID id = player.getAtletaUuid();
+        // Repository order is by role then priority, not by current score.
+        var rows = List.of(
+                new PlayerRating(player, RoleType.ARQUERO, PriorityLevel.PRINCIPAL, new BigDecimal("81.11")),
+                new PlayerRating(player, RoleType.ARQUERO, PriorityLevel.SECUNDARIA, new BigDecimal("72.22")),
+                new PlayerRating(player, RoleType.ATAQUE, PriorityLevel.PRINCIPAL, new BigDecimal("90.55")),
+                new PlayerRating(player, RoleType.ATAQUE, PriorityLevel.TERCIARIA, new BigDecimal("51.11")),
+                new PlayerRating(player, RoleType.DEFENSA, PriorityLevel.PRINCIPAL, new BigDecimal("90.55")));
+        when(playerRatingRepository.findByPlayerProfileId(id)).thenAnswer(invocation -> new java.util.ArrayList<>(rows));
+        when(playerProfileRepository.findById(id)).thenReturn(Optional.of(player));
+        when(rankingGoalsService.countFinalizedMatches(id)).thenReturn(3L);
+
+        var controller = new com.atleta.demo.controller.RatingController(ratingService, playerProfileRepository);
+        var result = controller.getOverallRating(id, null);
+        assertEquals(200, result.getStatusCode().value());
+        var response = result.getBody();
+        assertEquals("Snapshot", response.getAlias());
+        assertEquals(new BigDecimal("86.60"), response.getHybridOVR());
+        assertEquals(new BigDecimal("81.27"), response.getWeightedOVR());
+        assertEquals(new BigDecimal("77.11"), response.getSimpleOVR());
+        assertEquals(RoleType.ATAQUE, response.getBestRole());
+        assertEquals(new BigDecimal("90.55"), response.getBestRoleRating());
+        assertEquals(5, response.getTotalRatings());
+        assertEquals(3, response.getTotalMatchesPlayed());
+        assertEquals(Map.of(RoleType.ARQUERO, new BigDecimal("72.22"), RoleType.ATAQUE, new BigDecimal("51.11"),
+                RoleType.DEFENSA, new BigDecimal("90.55")), response.getRoleBreakdown());
+        verify(playerRatingRepository).findByPlayerProfileId(id);
+    }
+
+    @Test
+    void globalSnapshotUsesAllEligibleRatingRowsWithoutSecondBatchRead() {
+        var alpha = rankingPlayer("11111111-1111-1111-1111-111111111111", "Alpha");
+        var beta = rankingPlayer("22222222-2222-2222-2222-222222222222", "Beta");
+        var rows = List.of(rankingRating(alpha, RoleType.ATAQUE, 90, 1),
+                rankingRating(alpha, RoleType.ARQUERO, 40, 0), rankingRating(alpha, RoleType.DEFENSA, 40, 0),
+                rankingRating(beta, RoleType.ATAQUE, 80, 1), rankingRating(beta, RoleType.ARQUERO, 80, 0));
+        when(playerRatingRepository.findRatingsForGlobalLeaderboard()).thenReturn(rows);
+
+        var snapshot = ratingService.getLeaderboardSnapshot(null, 1, alpha.getAtletaUuid());
+        assertEquals(beta.getAtletaUuid(), snapshot.entries().getFirst().getPlayerProfileId());
+        assertEquals(new BigDecimal("80.00"), snapshot.entries().getFirst().getScore());
+        assertEquals(2, snapshot.position().rank());
+        assertEquals(2, snapshot.position().totalEligible());
+        assertEquals(new BigDecimal("70.00"), snapshot.position().score());
+        verify(playerRatingRepository).findRatingsForGlobalLeaderboard();
+        verify(playerRatingRepository, org.mockito.Mockito.never()).findByPlayerProfileIds(any());
+        // The original repository's list order is a read contract, not a mutable score buffer.
+        assertEquals(RoleType.ATAQUE, rows.getFirst().getRoleType());
+        assertEquals(alpha.getAtletaUuid(), rows.getFirst().getPlayerProfile().getAtletaUuid());
+    }
+
+    @Test
+    void individualOvrMethodsPreserveValidationAndIndependentReadContracts() {
+        var player = rankingPlayer("33333333-3333-3333-3333-333333333333", "Individual");
+        UUID id = player.getAtletaUuid();
+        var rows = List.of(rankingRating(player, RoleType.ATAQUE, 80, 1),
+                new PlayerRating(player, RoleType.ARQUERO, PriorityLevel.SECUNDARIA, new BigDecimal("70.00")));
+        when(playerRatingRepository.findByPlayerProfileId(id)).thenAnswer(invocation -> new java.util.ArrayList<>(rows));
+        assertEquals(new BigDecimal("77.00"), ratingService.calculateHybridOVR(id));
+        assertEquals(new BigDecimal("75.88"), ratingService.calculateWeightedOVR(id));
+        assertEquals(new BigDecimal("75.00"), ratingService.calculateSimpleOVR(id));
+        verify(playerRatingRepository, org.mockito.Mockito.times(3)).findByPlayerProfileId(id);
+        assertThrows(InvalidPlayerDataException.class, () -> ratingService.calculateSimpleOVR(null));
+        assertThrows(InvalidPlayerDataException.class, () -> ratingService.calculateHybridOVR(null));
+        assertThrows(InvalidPlayerDataException.class, () -> ratingService.calculateWeightedOVR(null));
+        assertThrows(InvalidPlayerDataException.class, () -> ratingService.calculateCompleteOverall(null));
+        UUID missing = UUID.randomUUID();
+        assertThrows(com.atleta.demo.exception.PlayerNotFoundException.class, () -> ratingService.calculateSimpleOVR(missing));
+        assertThrows(com.atleta.demo.exception.PlayerNotFoundException.class, () -> ratingService.calculateHybridOVR(missing));
+        assertThrows(com.atleta.demo.exception.PlayerNotFoundException.class, () -> ratingService.calculateWeightedOVR(missing));
+        assertThrows(com.atleta.demo.exception.PlayerNotFoundException.class, () -> ratingService.calculateCompleteOverall(missing));
     }
 
     @Test

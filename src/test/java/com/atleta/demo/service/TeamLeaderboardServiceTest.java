@@ -2,8 +2,6 @@ package com.atleta.demo.service;
 
 import com.atleta.demo.dto.response.TeamLeaderboardEntryResponse;
 import com.atleta.demo.dto.response.TeamExternalRecordResponse;
-import com.atleta.demo.entity.Match;
-import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.PlayerProfile;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.TeamMember;
@@ -14,6 +12,7 @@ import com.atleta.demo.repository.TeamMemberRepository;
 import com.atleta.demo.repository.TeamRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -32,6 +31,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class TeamLeaderboardServiceTest {
     @Mock private TeamRepository teamRepository;
     @Mock private TeamMemberRepository teamMemberRepository;
@@ -100,24 +100,9 @@ class TeamLeaderboardServiceTest {
 
     @Test
     void externalRecordCountsOnlyFinalizedMatchesAgainstAnotherTeam() {
-        Team rival = new Team("Rival FC", beta);
-        rival.setId(88L);
-        Match external = match(MatchType.FRIENDLY);
-        Match league = match(MatchType.POINTS);
-        MatchTeam leagueSide = side(league, team, 0);
-        Match internal = match(MatchType.INTERNAL);
-        Match unfinished = match(MatchType.POINTS);
-        unfinished.setEstado(MatchStatus.CREADO);
-        MatchTeam externalSide = side(external, team, 3);
-        MatchTeam externalRival = side(external, rival, 1);
-        MatchTeam internalSide = side(internal, team, 4);
-        MatchTeam internalRival = side(internal, rival, 0);
-        MatchTeam unfinishedSide = side(unfinished, team, 2);
-        MatchTeam unfinishedRival = side(unfinished, rival, 1);
         when(teamMemberRepository.findActiveByTeam(team)).thenReturn(List.of(member(alpha)));
-        when(matchTeamRepository.findByTeam(team)).thenReturn(List.of(externalSide, leagueSide, internalSide, unfinishedSide));
-        when(matchTeamRepository.findByMatch(league)).thenReturn(List.of(leagueSide, side(league, rival, 0)));
-        when(matchTeamRepository.findByMatch(external)).thenReturn(List.of(externalSide, externalRival));
+        when(matchTeamRepository.findExternalScoreRows(team, MatchStatus.FINALIZADO, MatchType.INTERNAL))
+                .thenReturn(List.of(score(3, 1), score(0, 0)));
 
         TeamExternalRecordResponse record = service.getExternalRecord(77L, alpha.getAtletaUuid());
 
@@ -126,9 +111,9 @@ class TeamLeaderboardServiceTest {
         assertEquals(1, record.draws());
         assertEquals(0, record.losses());
         assertEquals(4, record.points());
-        verify(matchTeamRepository).findByMatch(external);
-        verify(matchTeamRepository, org.mockito.Mockito.never()).findByMatch(internal);
-        verify(matchTeamRepository, org.mockito.Mockito.never()).findByMatch(unfinished);
+        verify(matchTeamRepository).findExternalScoreRows(team, MatchStatus.FINALIZADO, MatchType.INTERNAL);
+        verify(matchTeamRepository, org.mockito.Mockito.never()).findByMatch(org.mockito.ArgumentMatchers.any());
+        verify(matchTeamRepository, org.mockito.Mockito.never()).findByTeam(org.mockito.ArgumentMatchers.any());
     }
 
     private PlayerProfile player(String uuid, String alias) {
@@ -144,18 +129,10 @@ class TeamLeaderboardServiceTest {
         return member;
     }
 
-    private Match match(MatchType type) {
-        Match match = new Match();
-        match.setEstado(MatchStatus.FINALIZADO);
-        match.setMatchType(type);
-        return match;
-    }
-
-    private MatchTeam side(Match match, Team side, int goals) {
-        MatchTeam matchTeam = new MatchTeam();
-        matchTeam.setMatch(match);
-        matchTeam.setTeam(side);
-        matchTeam.setGoles(goals);
-        return matchTeam;
+    private MatchTeamRepository.ExternalScoreRow score(Integer goals, Integer against) {
+        return new MatchTeamRepository.ExternalScoreRow() {
+            public Integer getGoalsFor() { return goals; }
+            public Integer getGoalsAgainst() { return against; }
+        };
     }
 }

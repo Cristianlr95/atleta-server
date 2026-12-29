@@ -2,9 +2,10 @@ package com.atleta.demo.service;
 
 import com.atleta.demo.dto.response.TeamLeaderboardEntryResponse;
 import com.atleta.demo.dto.response.TeamExternalRecordResponse;
-import com.atleta.demo.entity.MatchTeam;
 import com.atleta.demo.entity.Team;
 import com.atleta.demo.entity.TeamMember;
+import com.atleta.demo.enums.MatchStatus;
+import com.atleta.demo.enums.MatchType;
 import com.atleta.demo.repository.MatchTeamRepository;
 import com.atleta.demo.repository.TeamMemberRepository;
 import com.atleta.demo.repository.TeamRepository;
@@ -101,24 +102,9 @@ public class TeamLeaderboardService {
         int draws = 0;
         int losses = 0;
 
-        for (MatchTeam participation : matchTeamRepository.findByTeam(team)) {
-            if (participation.getMatch().getEstado() != com.atleta.demo.enums.MatchStatus.FINALIZADO
-                    || participation.getMatch().getMatchType() == com.atleta.demo.enums.MatchType.INTERNAL) {
-                continue;
-            }
-            List<MatchTeam> sides = matchTeamRepository.findByMatch(participation.getMatch());
-            if (sides.size() != 2 || sides.stream().map(side -> side.getTeam().getId()).distinct().count() != 2) {
-                continue;
-            }
-            MatchTeam rival = sides.stream()
-                    .filter(side -> !side.getTeam().getId().equals(team.getId()))
-                    .findFirst()
-                    .orElse(null);
-            if (rival == null) {
-                continue;
-            }
-            int goalsFor = participation.getGoles() == null ? 0 : participation.getGoles();
-            int goalsAgainst = rival.getGoles() == null ? 0 : rival.getGoles();
+        for (var score : matchTeamRepository.findExternalScoreRows(team, MatchStatus.FINALIZADO, MatchType.INTERNAL)) {
+            int goalsFor = zeroIfNull(score.getGoalsFor());
+            int goalsAgainst = zeroIfNull(score.getGoalsAgainst());
             if (goalsFor > goalsAgainst) {
                 wins++;
             } else if (goalsFor < goalsAgainst) {
@@ -130,6 +116,10 @@ public class TeamLeaderboardService {
         int matchesPlayed = wins + draws + losses;
         return new TeamExternalRecordResponse(
                 team.getId(), team.getNombre(), matchesPlayed, wins, draws, losses, wins * 3 + draws);
+    }
+
+    private int zeroIfNull(Integer goals) {
+        return goals == null ? 0 : goals;
     }
 
     private Team requireAuthorizedTeam(Long teamId, UUID viewerUuid) {
