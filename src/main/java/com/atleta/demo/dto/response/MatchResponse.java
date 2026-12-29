@@ -44,6 +44,9 @@ public class MatchResponse {
 
     private boolean rotativeGoalkeeper;
 
+    private String homeKitColor;
+    private String awayKitColor;
+
     /**
      * Fecha y hora programada del partido
      */
@@ -235,6 +238,11 @@ public class MatchResponse {
     public boolean isRotativeGoalkeeper() { return rotativeGoalkeeper; }
 
     public void setRotativeGoalkeeper(boolean rotativeGoalkeeper) { this.rotativeGoalkeeper = rotativeGoalkeeper; }
+
+    public String getHomeKitColor() { return homeKitColor; }
+    public void setHomeKitColor(String color) { homeKitColor = color; }
+    public String getAwayKitColor() { return awayKitColor; }
+    public void setAwayKitColor(String color) { awayKitColor = color; }
 
     public LocalDateTime getFechaHoraProgramada() {
         return fechaHoraProgramada;

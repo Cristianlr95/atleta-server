@@ -65,23 +65,29 @@ class ClubMatchWorkflowIntegrationTest {
         UUID hc = home.get(0).getAtletaUuid(), ac = away.get(0).getAtletaUuid();
         Map<String, Object> payload = Map.of(
                 "match", Map.of("creadorUuid", hc, "modalidad", "CINCO_VS_CINCO", "matchType", "FRIENDLY",
-                        "categoriaGenero", "SOLO_HOMBRES", "fechaHoraProgramada", LocalDateTime.now().plusDays(1).toString()),
+                        "categoriaGenero", "SOLO_HOMBRES", "fechaHoraProgramada", LocalDateTime.now().plusDays(1).toString(), "homeKitColor", "Blanco", "awayKitColor", "Azul"),
                 "teamId", homeTeam.getId(), "awayTeamId", awayTeam.getId(), "targetUuids", ids(home.subList(1,7)));
 
         String created = mvc.perform(body(post("/api/v1/matches/orchestrated"), hc, payload)
                         .header("Idempotency-Key", "qa7-challenge-001"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.match.clubChallengeStatus").value("PENDING"))
+                .andExpect(jsonPath("$.match.homeKitColor").value("Blanco"))
+                .andExpect(jsonPath("$.match.awayKitColor").value("Azul"))
                 .andExpect(jsonPath("$.match.matchTeams", hasSize(2)))
                 .andExpect(jsonPath("$.invitations", hasSize(6))).andReturn().getResponse().getContentAsString();
         long id = json.readTree(created).get("match").get("id").asLong();
         String url = "/api/v1/matches/" + id;
         mvc.perform(body(post("/api/v1/matches/orchestrated"), hc, payload).header("Idempotency-Key", "qa7-challenge-001"))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.replayed").value(true));
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.replayed").value(true))
+                .andExpect(jsonPath("$.match.homeKitColor").value("Blanco"))
+                .andExpect(jsonPath("$.match.awayKitColor").value("Azul"));
         assertEquals(6, invitations.findByMatchId(id).size());
 
         mvc.perform(get("/api/v1/matches/club-challenges").with(jwt(ac))).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].myClubSide").value("VISITA"))
+                .andExpect(jsonPath("$[0].homeKitColor").value("Blanco"))
+                .andExpect(jsonPath("$[0].awayKitColor").value("Azul"))
                 .andExpect(jsonPath("$[0].canManageClub").value(true));
         mvc.perform(body(put(url + "/club-challenge"), hc, Map.of("accept", true))).andExpect(status().isForbidden());
         mvc.perform(body(post(url + "/club-roster"), ac, Map.of("targetUuids", ids(away)))).andExpect(status().isBadRequest());
@@ -188,6 +194,35 @@ class ClubMatchWorkflowIntegrationTest {
         mvc.perform(body(post(url + "/mvp/vote"), hc, Map.of("votedUserId", scorer))).andExpect(status().isBadRequest());
         mvc.perform(body(post(url + "/mvp/vote"), scorer, Map.of("votedUserId", hc))).andExpect(status().isBadRequest());
         mvc.perform(body(post(url + "/mvp/vote"), helper, Map.of("votedUserId", scorer))).andExpect(status().isOk());
+    }
+
+    @Test
+    void kitColorsAreOptionalForLegacyClientsAndRejectIncompleteEqualOrUnsupportedPairs() throws Exception {
+        List<PlayerProfile> home = squad("kit");
+        Team homeTeam = club("Kit compatibility", home);
+        UUID hc = home.get(0).getAtletaUuid();
+        Map<String, Object> base = Map.of(
+                "creadorUuid", hc, "modalidad", "CINCO_VS_CINCO", "matchType", "INTERNAL",
+                "fechaHoraProgramada", LocalDateTime.now().plusDays(1).toString());
+        Map<String, Object> payload = Map.of("match", base, "teamId", homeTeam.getId(), "targetUuids", List.of());
+        mvc.perform(body(post("/api/v1/matches/orchestrated"), hc, payload)
+                        .header("Idempotency-Key", "qa8-kit-legacy"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.match.homeKitColor").doesNotExist())
+                .andExpect(jsonPath("$.match.awayKitColor").doesNotExist());
+
+        int i = 0;
+        for (Map<String, String> invalidColors : List.of(
+                Map.of("homeKitColor", "Blanco"),
+                Map.of("homeKitColor", "Blanco", "awayKitColor", "Blanco"),
+                Map.of("homeKitColor", "<invalid>", "awayKitColor", "Azul"))) {
+            Map<String, Object> invalid = new java.util.HashMap<>(base);
+            invalid.putAll(invalidColors);
+            mvc.perform(body(post("/api/v1/matches/orchestrated"), hc,
+                            Map.of("match", invalid, "teamId", homeTeam.getId(), "targetUuids", List.of()))
+                            .header("Idempotency-Key", "qa8-kit-invalid-" + i++))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     private List<PlayerProfile> squad(String prefix) {

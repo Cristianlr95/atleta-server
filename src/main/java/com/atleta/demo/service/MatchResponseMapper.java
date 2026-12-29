@@ -59,6 +59,8 @@ public class MatchResponseMapper {
         response.setHomeResultConfirmed(match.isHomeResultConfirmed());
         response.setAwayResultConfirmed(match.isAwayResultConfirmed());
         response.setRotativeGoalkeeper(match.isRotativeGoalkeeper());
+        response.setHomeKitColor(match.getHomeKitColor());
+        response.setAwayKitColor(match.getAwayKitColor());
         response.setFechaHoraProgramada(match.getFechaHoraProgramada());
         response.setLatitud(match.getLatitud());
         response.setLongitud(match.getLongitud());

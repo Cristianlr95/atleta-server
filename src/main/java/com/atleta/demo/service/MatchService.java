@@ -108,6 +108,7 @@ public class MatchService {
      * Requisitos: 6.1, 6.2, 6.3, 6.4, 6.5
      */
     public MatchResponse createMatch(CreateMatchRequest request) {
+        validateKitColors(request.getHomeKitColor(), request.getAwayKitColor());
         // Buscar el creador (Requisito 6.1)
         PlayerProfile creador = playerProfileRepository.findById(request.getCreadorUuid())
                 .orElseThrow(() -> new IllegalArgumentException("Creador no encontrado: " + request.getCreadorUuid()));
@@ -126,9 +127,22 @@ public class MatchService {
         );
         match.setMatchType(request.getMatchType() != null ? request.getMatchType() : MatchType.FRIENDLY);
         match.setRotativeGoalkeeper(request.isRotativeGoalkeeper());
+        match.setHomeKitColor(request.getHomeKitColor());
+        match.setAwayKitColor(request.getAwayKitColor());
 
         match = matchRepository.save(match);
         return matchResponseMapper.toMatchResponse(match);
+    }
+
+    private static void validateKitColors(String home, String away) {
+        if (home == null && away == null) return; // Legacy client.
+        if (home == null || away == null || home.equals(away)) {
+            throw new IllegalArgumentException("Selecciona dos colores de equipacion distintos");
+        }
+        var allowed = java.util.Set.of("Azul", "Rojo", "Blanco", "Negro", "Verde", "Amarillo", "Naranjo", "Morado");
+        if (!allowed.contains(home) || !allowed.contains(away)) {
+            throw new IllegalArgumentException("Color de equipacion no valido");
+        }
     }
 
     /**

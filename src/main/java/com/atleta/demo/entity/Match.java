@@ -52,6 +52,12 @@ public class Match extends BaseEntity {
     @Column(name = "rotative_goalkeeper", nullable = false)
     private boolean rotativeGoalkeeper = false;
 
+    /** Kit colors selected at creation. Historical matches are unknown (null). */
+    @Column(name = "home_kit_color", length = 8)
+    private String homeKitColor;
+    @Column(name = "away_kit_color", length = 8)
+    private String awayKitColor;
+
     /**
      * Client-generated key used to make the complete creation command retry-safe.
      */
@@ -268,6 +274,11 @@ public class Match extends BaseEntity {
     public boolean isRotativeGoalkeeper() { return rotativeGoalkeeper; }
 
     public void setRotativeGoalkeeper(boolean rotativeGoalkeeper) { this.rotativeGoalkeeper = rotativeGoalkeeper; }
+
+    public String getHomeKitColor() { return homeKitColor; }
+    public void setHomeKitColor(String color) { homeKitColor = color; }
+    public String getAwayKitColor() { return awayKitColor; }
+    public void setAwayKitColor(String color) { awayKitColor = color; }
 
     public String getCreationIdempotencyKey() {
         return creationIdempotencyKey;
